@@ -224,6 +224,7 @@ function handleMainClick(e) {
   if (actionBtn) {
     const id = actionBtn.dataset.id;
     switch (actionBtn.dataset.action) {
+      case 'task-detail': openTaskDetailModal(id); break;
       case 'checkin': openCheckinModal(id); break;
       case 'edit-task': openTaskModal(id); break;
       case 'edit-log': openEditLogModal(id); break;
@@ -440,7 +441,9 @@ function renderTodoItem(t) {
     + '<span class="item-main"><span class="item-title">' + escapeHtml(t.name) + '</span>'
     + '<span class="item-meta">' + renderCategoryTag(t) + due + '</span>'
     + renderMilestoneProgress(t) + '</span></button>'
-    + '<div class="item-actions"><button type="button" class="btn-ghost-icon" data-action="checkin" data-id="' + id + '" aria-label="補打卡、備註與說明：' + escapeHtml(t.name) + '">'
+    + '<div class="item-actions">'
+    + '<button type="button" class="btn-ghost-icon" data-action="task-detail" data-id="' + id + '" aria-label="查看詳細：' + escapeHtml(t.name) + '"><i class="fa-solid fa-circle-info" aria-hidden="true"></i></button>'
+    + '<button type="button" class="btn-ghost-icon" data-action="checkin" data-id="' + id + '" aria-label="補打卡與備註：' + escapeHtml(t.name) + '">'
     + '<i class="fa-regular fa-calendar-plus" aria-hidden="true"></i></button></div></li>';
 }
 
@@ -662,6 +665,7 @@ function renderLibraryItem(t) {
     + (t.isActive && t.nextDueDate ? '<span>下次 ' + escapeHtml(t.nextDueDate) + '</span>' : '') + '</div>'
     + (t.isActive ? renderMilestoneProgress(t) : '')
     + '</div><div class="item-actions">'
+    + '<button type="button" class="btn-ghost-icon" data-action="task-detail" data-id="' + id + '" aria-label="查看詳細：' + name + '"><i class="fa-solid fa-circle-info" aria-hidden="true"></i></button>'
     + (t.isActive ? '<button type="button" class="btn-ghost-icon" data-action="checkin" data-id="' + id + '" aria-label="打卡：' + name + '"><i class="fa-regular fa-calendar-plus" aria-hidden="true"></i></button>' : '')
     + '<button type="button" class="btn-ghost-icon" data-action="edit-task" data-id="' + id + '" aria-label="編輯：' + name + '"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>'
     + '</div></li>';
@@ -760,6 +764,51 @@ function openNicknameModal() {
   updateCount();
 }
 
+function openTaskDetailModal(taskId) {
+  const task = getTaskMap()[taskId];
+  if (!task) return;
+  const userMap = getUserMap();
+  const admin = isAdminUser();
+  const logs = AppState.initData.recentLogs
+    .filter(function (l) { return l.taskId === taskId; })
+    .slice(0, 8);
+
+  const cycleText = task.intervalDays > 0 ? ('每 ' + task.intervalDays + ' 天') : '不定期';
+  const metaHtml = '<div class="item-meta">'
+    + renderCategoryTag(task)
+    + '<span class="tag">' + cycleText + '</span>'
+    + (task.isActive ? '' : '<span class="tag">已停用</span>')
+    + '</div>'
+    + '<div class="item-meta"><span>上次完成：' + escapeHtml(task.lastDoneDate || '尚無紀錄') + '</span>'
+    + (task.isActive && task.nextDueDate ? '<span>下次到期：' + escapeHtml(task.nextDueDate) + '</span>' : '')
+    + '</div>';
+
+  const descHtml = '<div class="inset-box"><div><span class="hint">內容說明</span>'
+    + (task.description
+      ? '<p>' + escapeHtml(task.description) + '</p>'
+      : '<p class="hint">尚未填寫內容說明</p>')
+    + '</div></div>';
+
+  const logsHtml = logs.length > 0
+    ? '<ul class="item-list">' + logs.map(function (l) {
+      const member = userMap[l.userId] || { displayName: '成員' };
+      const editable = isLogEditable(l);
+      let tags = editable ? '<span class="tag tag-accent">' + formatEditableText(l) + '</span>' : '';
+      if (admin && l.skipPoints) tags += '<span class="tag">不計點</span>';
+      return '<li class="list-item"><div class="item-main">'
+        + '<div class="item-meta"><strong>' + escapeHtml(l.completedDate) + '</strong><span>' + escapeHtml(member.displayName) + '</span>' + tags + '</div>'
+        + (l.note ? '<div class="item-meta">' + escapeHtml(l.note) + '</div>' : '')
+        + '</div>'
+        + (editable ? '' : '<i class="fa-regular fa-circle-check done-check" role="img" aria-label="已完成"></i>')
+        + '</li>';
+    }).join('') + '</ul>'
+    : renderEmpty('fa-regular fa-calendar', '近 30 天尚無打卡紀錄');
+
+  openModal('#' + task.shortId + ' ' + task.name, metaHtml + descHtml
+    + '<div><h4 class="subsection-title" style="margin-top:4px;">最近打卡紀錄</h4>' + logsHtml + '</div>'
+    + '<div class="modal-actions"><button type="button" class="btn btn-primary" data-modal-close>關閉</button></div>');
+}
+
 function openCheckinModal(taskId) {
   const task = getTaskMap()[taskId];
   if (!task) return;
@@ -814,12 +863,20 @@ function openDeleteLogModal(logId) {
 }
 
 function openSkipPointsModal(logId) {
+  const log = findLog(logId);
+  if (!log) return;
+  const task = getTaskMap()[log.taskId];
+  const points = Number(log.pointsSnapshot || 0);
   openFormModal({
     title: '設為不計點',
     action: 'setCheckinSkipPoints',
     submitLabel: '設為不計點',
     successMessage: '已設為不計點',
-    fields: '<p class="modal-text">這筆打卡不會發放單次點數，但仍計入到期日與累積次數。成員不會看到任何提示。</p>'
+    fields: '<div class="inset-box">'
+      + '<div><span class="hint">打卡項目</span><p><strong>' + escapeHtml(task ? task.name : '家事項目') + '</strong>（完成日 ' + escapeHtml(log.completedDate) + '）</p></div>'
+      + '<div><span class="hint">本次完成後可得點數</span><p><strong>' + points + ' 點</strong></p></div>'
+      + '</div>'
+      + '<p class="modal-text">設為不計點後，這筆打卡不會發放上述單次點數，但仍計入到期日與累積次數。成員不會看到任何提示。</p>'
       + fieldHtml('skipNote', '內部備註（選填，僅管理員可見）', '<input id="skipNote" type="text" class="form-input" autocomplete="off" />'),
     getPayload: function () { return { logId: logId, skipPoints: true, note: byId('skipNote').value.trim() }; }
   });
