@@ -13,7 +13,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer" />
   <link rel="stylesheet" href="css/tokens.css?v=20261229c" />
-  <link rel="stylesheet" href="css/style.css?v=20261229c" />
+  <link rel="stylesheet" href="css/style.css?v=20261229d" />
   <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
 </head>
 <body>
@@ -69,7 +69,7 @@
             <button type="button" class="chip" data-value="cleaning" aria-pressed="false">打掃類</button>
             <button type="button" class="chip" data-value="washing" aria-pressed="false">清洗類</button>
             <button type="button" class="chip" data-value="maintenance" aria-pressed="false">物品更換類</button>
-            <button type="button" class="chip" data-value="mimi" aria-pressed="false"><i class="fa-solid fa-dog" aria-hidden="true"></i> 米米類</button>
+            <button type="button" class="chip" data-value="mimi" aria-pressed="false">米米類</button>
             <button type="button" class="chip" data-value="other" aria-pressed="false">其他</button>
           </div>
           <button id="toggleAllSectionsBtn" type="button" class="text-btn">全部展開</button>
@@ -147,13 +147,16 @@
         </div>
 
         <input id="librarySearchInput" type="search" class="form-input" placeholder="搜尋名稱、編號或說明" aria-label="搜尋項目" />
-        <div class="chip-row" id="libraryCategoryFilter" role="group" aria-label="分類篩選">
-          <button type="button" class="chip" data-value="all" aria-pressed="true">全部</button>
-          <button type="button" class="chip" data-value="cleaning" aria-pressed="false">打掃類</button>
-          <button type="button" class="chip" data-value="washing" aria-pressed="false">清洗類</button>
-          <button type="button" class="chip" data-value="maintenance" aria-pressed="false">物品更換類</button>
-          <button type="button" class="chip" data-value="mimi" aria-pressed="false"><i class="fa-solid fa-dog" aria-hidden="true"></i> 米米類</button>
-          <button type="button" class="chip" data-value="other" aria-pressed="false">其他</button>
+        <div class="toolbar">
+          <div class="chip-row" id="libraryCategoryFilter" role="group" aria-label="分類篩選">
+            <button type="button" class="chip" data-value="all" aria-pressed="true">全部</button>
+            <button type="button" class="chip" data-value="cleaning" aria-pressed="false">打掃類</button>
+            <button type="button" class="chip" data-value="washing" aria-pressed="false">清洗類</button>
+            <button type="button" class="chip" data-value="maintenance" aria-pressed="false">物品更換類</button>
+            <button type="button" class="chip" data-value="mimi" aria-pressed="false">米米類</button>
+            <button type="button" class="chip" data-value="other" aria-pressed="false">其他</button>
+          </div>
+          <button id="toggleAllLibrarySectionsBtn" type="button" class="text-btn">全部收合</button>
         </div>
         <label class="toggle-label"><input id="showInactiveToggle" type="checkbox" /> 顯示已停用項目</label>
 
@@ -192,6 +195,6 @@
   <script src="js/config.js?v=20261228"></script>
   <script src="js/api.js?v=20261229"></script>
   <script src="js/state.js?v=20261229c"></script>
-  <script src="js/app.js?v=20261229c"></script>
+  <script src="js/app.js?v=20261229d"></script>
 </body>
 </html>

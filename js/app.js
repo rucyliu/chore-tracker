@@ -11,7 +11,7 @@ const CATEGORIES = [
   { key: 'cleaning', label: '打掃類', shortLabel: '打掃', icon: 'fa-solid fa-broom', cardClass: 'card--cat-a', tagClass: 'tag-cat-a', progressClass: 'progress-seg--a' },
   { key: 'washing', label: '清洗類', shortLabel: '清洗', icon: 'fa-solid fa-soap', cardClass: 'card--cat-c', tagClass: 'tag-cat-c', progressClass: 'progress-seg--c' },
   { key: 'maintenance', label: '物品更換類', shortLabel: '更換', icon: 'fa-solid fa-arrows-rotate', cardClass: 'card--cat-b', tagClass: 'tag-cat-b', progressClass: 'progress-seg--b' },
-  { key: 'mimi', label: '米米類', shortLabel: '米米', icon: 'fa-solid fa-dog', showTagIcon: true, cardClass: 'card--cat-d', tagClass: 'tag-cat-d', progressClass: 'progress-seg--d' },
+  { key: 'mimi', label: '米米類', shortLabel: '米米', icon: 'fa-solid fa-dog', cardClass: 'card--cat-d', tagClass: 'tag-cat-d', progressClass: 'progress-seg--d' },
   { key: 'other', label: '其他', shortLabel: '其他', icon: 'fa-solid fa-box-open', cardClass: 'card--cat-e', tagClass: 'tag-cat-e', progressClass: 'progress-seg--e' }
 ];
 const TODO_SECTION_KEYS = ['overdue', 'today', 'upcoming', 'unscheduled', 'editable'];
@@ -201,6 +201,13 @@ function bindStaticEvents() {
     TODO_SECTION_KEYS.forEach(function (key) { setSectionOpen(key, open); });
     updateToggleAllLabel();
   });
+  byId('toggleAllLibrarySectionsBtn').addEventListener('click', function () {
+    const open = !areAllLibrarySectionsOpen();
+    CATEGORIES.forEach(function (c) {
+      if (byId('collapse-' + c.key)) setSectionOpen(c.key, open);
+    });
+    updateToggleAllLibraryLabel();
+  });
 
   // 清單內容會重繪，統一由主內容區代理事件
   document.querySelector('.app-main').addEventListener('click', handleMainClick);
@@ -231,6 +238,7 @@ function handleMainClick(e) {
     const key = collapseBtn.dataset.collapse;
     setSectionOpen(key, !AppState.openSections[key]);
     updateToggleAllLabel();
+    updateToggleAllLibraryLabel();
     return;
   }
 
@@ -327,8 +335,7 @@ function renderEmpty(icon, text) {
 
 function renderCategoryTag(task) {
   const cat = getCategoryMeta(task.category);
-  const iconHtml = cat.showTagIcon ? '<i class="' + cat.icon + '" aria-hidden="true"></i> ' : '';
-  return '<span class="tag ' + cat.tagClass + '">' + iconHtml + cat.shortLabel + '</span>';
+  return '<span class="tag ' + cat.tagClass + '">' + cat.shortLabel + '</span>';
 }
 
 /**
@@ -708,6 +715,25 @@ function renderLibraryTab() {
         : renderEmpty('fa-regular fa-folder-open', AppState.librarySearch ? '找不到符合的項目' : '尚無項目，可由下方新增')
     });
   }).join('');
+  updateToggleAllLibraryLabel();
+}
+
+function areAllLibrarySectionsOpen() {
+  return CATEGORIES.every(function (c) {
+    return !byId('collapse-' + c.key) || AppState.openSections[c.key];
+  });
+}
+
+function updateToggleAllLibraryLabel() {
+  const btn = byId('toggleAllLibrarySectionsBtn');
+  if (btn) btn.textContent = areAllLibrarySectionsOpen() ? '全部收合' : '全部展開';
+}
+
+function formatNextDueRelative(t) {
+  if (typeof t.dueDiffDays !== 'number') return '';
+  if (t.dueDiffDays > 0) return '（' + t.dueDiffDays + ' 天後）';
+  if (t.dueDiffDays === 0) return '（今日）';
+  return '（已逾期 ' + Math.abs(t.dueDiffDays) + ' 天）';
 }
 
 function renderLibraryItem(t) {
@@ -718,7 +744,7 @@ function renderLibraryItem(t) {
     + '<div class="item-meta"><span>' + (t.intervalDays > 0 ? '每 ' + t.intervalDays + ' 天' : '不定期') + '</span>'
     + (t.isActive ? '' : '<span class="tag">已停用</span>') + '</div>'
     + '<div class="item-meta"><span>上次 ' + escapeHtml(t.lastDoneDate || '尚無紀錄') + '</span>'
-    + (t.isActive && t.nextDueDate ? '<span>下次 ' + escapeHtml(t.nextDueDate) + '</span>' : '') + '</div>'
+    + (t.isActive && t.nextDueDate ? '<span>下次 ' + escapeHtml(t.nextDueDate) + formatNextDueRelative(t) + '</span>' : '') + '</div>'
     + (t.isActive ? renderMilestoneProgress(t) : '')
     + '</div><div class="item-actions">'
     + '<button type="button" class="btn-ghost-icon" data-action="task-detail" data-id="' + id + '" aria-label="查看詳細：' + name + '"><i class="fa-solid fa-circle-info" aria-hidden="true"></i></button>'
@@ -849,13 +875,15 @@ function openTaskDetailModal(taskId) {
     ? '<ul class="item-list">' + logs.map(function (l) {
       const member = userMap[l.userId] || { displayName: '成員' };
       const editable = isLogEditable(l);
+      const lid = escapeHtml(l.logId);
       let tags = editable ? '<span class="tag tag-accent">' + formatEditableText(l) + '</span>' : '';
       if (l.note) {
-        tags += '<button type="button" class="btn btn-sm" data-action="view-log-note" data-id="' + escapeHtml(l.logId) + '"><i class="fa-regular fa-comment-dots" aria-hidden="true"></i> 備註</button>';
+        tags += '<button type="button" class="btn btn-sm" data-toggle-note="' + lid + '" aria-expanded="false" aria-controls="detail-note-' + lid + '"><i class="fa-regular fa-comment-dots" aria-hidden="true"></i> 備註</button>';
       }
       if (admin && l.skipPoints) tags += '<span class="tag">不計點</span>';
       return '<li class="list-item"><div class="item-main">'
         + '<div class="item-meta"><strong>' + escapeHtml(l.completedDate) + '</strong><span>' + escapeHtml(member.displayName) + '</span>' + tags + '</div>'
+        + (l.note ? '<div id="detail-note-' + lid + '" class="note-bubble hidden">' + escapeHtml(l.note) + '</div>' : '')
         + '</div>'
         + (editable ? '' : '<i class="fa-regular fa-circle-check done-check" role="img" aria-label="已完成"></i>')
         + '</li>';
@@ -865,8 +893,13 @@ function openTaskDetailModal(taskId) {
   openModal('#' + task.shortId + ' ' + task.name, metaHtml + descHtml
     + '<div><h4 class="subsection-title" style="margin-top:4px;">最近打卡紀錄</h4>' + logsHtml + '</div>'
     + '<div class="modal-actions"><button type="button" class="btn btn-primary" data-modal-close>關閉</button></div>');
-  byId('modalBody').querySelectorAll('[data-action="view-log-note"]').forEach(function (btn) {
-    btn.addEventListener('click', function () { openLogNoteModal(btn.dataset.id); });
+  byId('modalBody').querySelectorAll('[data-toggle-note]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      const bubble = byId('detail-note-' + btn.dataset.toggleNote);
+      if (!bubble) return;
+      const isOpen = bubble.classList.toggle('hidden') === false;
+      btn.setAttribute('aria-expanded', String(isOpen));
+    });
   });
 }
 

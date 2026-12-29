@@ -192,6 +192,7 @@ textarea.form-input { min-height: 84px; resize: vertical; }
 .field-foot { display: flex; justify-content: space-between; gap: 8px; margin-top: 4px; font-size: 12px; color: var(--text-secondary); }
 .inset-box { display: flex; flex-direction: column; gap: 12px; padding: 12px; border: 1px solid var(--border-line); border-radius: var(--radius-md); background: var(--bg-inset); }
 .inset-box p { font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-bubble { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--border-line); border-radius: var(--radius-sm); background: var(--bg-page); font-size: 12.5px; color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
 .toggle-label { display: flex; align-items: center; gap: 8px; min-height: 44px; margin: -6px 0; font-size: 13px; color: var(--text-secondary); cursor: pointer; }
 .toggle-label input { width: 18px; height: 18px; accent-color: var(--accent); }
 
