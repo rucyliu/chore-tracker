@@ -1,6 +1,18 @@
 /**
- * 主應用程式進入點：初始驗證門禁、背景靜默同步與 3 頁籤互動邏輯
+ * 主應用程式進入點：身分門禁、背景靜默同步與 3 頁籤互動邏輯
  */
+
+const TAB_META = {
+  todo: { kicker: 'TO-DO', title: '待辦' },
+  points: { kicker: 'POINTS', title: '點數與紀錄' },
+  library: { kicker: 'LIBRARY', title: '項目庫' }
+};
+const TODO_SECTION_KEYS = ['overdue', 'today', 'upcoming', 'editable'];
+const LONG_LIST_LIMIT = 5;
+
+let runningRefresh = null;
+let refreshQueued = false;
+let modalReturnFocus = null;
 
 (async function bootstrapApp() {
   bindStaticEvents();
@@ -12,847 +24,873 @@
       return;
     }
 
-    // 開啟時維持轉圈 Loading，直到後端驗證通過才進入畫面
-    const data = await callGasApi('getInitData', {}, { silent: false });
-    enterMainApp(data);
+    // 維持載入畫面，直到後端驗證通過才進入
+    enterMainApp(await callGasApi('getInitData', {}));
   } catch (err) {
     if (err && err.code === 'NEED_PASSCODE') {
-      document.getElementById('loadingOverlay').classList.add('hidden');
-      document.getElementById('passcodeView').classList.remove('hidden');
+      byId('loadingOverlay').classList.add('hidden');
+      byId('passcodeView').classList.remove('hidden');
       return;
     }
-    const loadingText = document.getElementById('loadingText');
-    if (loadingText) {
-      loadingText.innerHTML = '身分驗證或載入失敗：' + escapeHtml(err.message || '請稍後重試');
-    }
+    byId('loadingOverlay').classList.remove('is-spinning');
+    byId('loadingIcon').className = 'fa-solid fa-circle-exclamation';
+    byId('loadingText').textContent = '身分驗證或載入失敗：' + (err.message || '請稍後重試');
   }
 })();
 
+function byId(id) {
+  return document.getElementById(id);
+}
+
 function enterMainApp(data) {
   setInitData(data);
-  document.getElementById('loadingOverlay').classList.add('hidden');
-  document.getElementById('passcodeView').classList.add('hidden');
-  document.getElementById('appShell').classList.remove('hidden');
+  byId('loadingOverlay').classList.add('hidden');
+  byId('passcodeView').classList.add('hidden');
+  byId('appShell').classList.remove('hidden');
   renderAll();
 }
 
-async function refreshInBackground() {
-  if (!AppState.initData || activeSilentSyncCount > 0) return;
+/**
+ * 背景靜默同步。同步進行中再次呼叫時會排入下一輪，確保寫入後一定取得最新資料
+ */
+function refreshInBackground() {
+  if (!AppState.initData) return Promise.resolve();
+  refreshQueued = true;
+  if (!runningRefresh) {
+    runningRefresh = (async function () {
+      while (refreshQueued) {
+        refreshQueued = false;
+        await syncOnce();
+      }
+    })().finally(function () { runningRefresh = null; });
+  }
+  return runningRefresh;
+}
+
+async function syncOnce() {
   try {
-    const data = await callGasApi('getInitData', {}, { silent: true });
-    setInitData(data);
+    setInitData(await callGasApi('getInitData', {}, { silent: true }));
+    // 餘額可能已變動，點數明細需重新取得
+    AppState.ledgerLoaded = false;
     renderAll();
-    if (AppState.activeTab === 'points' && AppState.activeSubtab === 'ledger') {
-      loadPointLedger({ silent: true });
-    }
+    loadLedgerIfVisible();
   } catch (err) {
-    // 背景驗證／同步失敗時不強制登出，僅以 Toast 輕提示
-    showToast('背景同步暫時失敗：' + (err.message || '請稍後重試'));
+    // 背景同步失敗時不強制登出，僅輕提示
+    showToast('背景同步暫時失敗：' + (err.message || '請稍後重試'), 'warn');
   }
 }
 
-function bindStaticEvents() {
-  // 通關碼送出
-  document.getElementById('passcodeForm').addEventListener('submit', async function (e) {
-    e.preventDefault();
-    const btn = document.getElementById('passcodeSubmitBtn');
-    const code = document.getElementById('passcodeInput').value.trim();
-    if (!code) return;
+/**
+ * 執行寫入操作並以 Toast 回報錯誤；成功時回傳結果，失敗時回傳 null
+ */
+async function runWrite(button, action, payload, fallbackMessage) {
+  let result = null;
+  await withButtonLock(button, async function () {
+    try {
+      result = await callGasApi(action, payload);
+    } catch (err) {
+      showToast(err.message || fallbackMessage, 'error');
+    }
+  });
+  return result;
+}
 
-    await withButtonLock(btn, async function () {
-      try {
-        const data = await callGasApi('verifyPasscode', { passcode: code });
-        showToast('驗證成功，歡迎加入家庭！');
-        enterMainApp(data);
-      } catch (err) {
-        showToast(err.message || '通關碼驗證失敗');
-      }
+/* ================= 事件綁定 ================= */
+
+function bindChipGroup(containerId, onChange) {
+  const container = byId(containerId);
+  container.addEventListener('click', function (e) {
+    const chip = e.target.closest('.chip');
+    if (!chip) return;
+    container.querySelectorAll('.chip').forEach(function (c) {
+      c.setAttribute('aria-pressed', String(c === chip));
     });
+    onChange(chip.dataset.value);
   });
+}
 
-  // 手動背景同步鈕
-  document.getElementById('manualRefreshBtn').addEventListener('click', function () {
-    refreshInBackground();
-  });
-
-  // 切回前景時於右上角背景靜默確認與同步，不跳回轉圈或重登 LINE
-  document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible' && AppState.initData) {
-      if (Date.now() - lastSyncAt > 15000) {
-        refreshInBackground();
-      }
+function bindStaticEvents() {
+  byId('passcodeForm').addEventListener('submit', async function (e) {
+    e.preventDefault();
+    const code = byId('passcodeInput').value.trim();
+    if (!code) return;
+    const data = await runWrite(byId('passcodeSubmitBtn'), 'verifyPasscode', { passcode: code }, '通關碼驗證失敗');
+    if (data) {
+      showToast('驗證成功，歡迎加入家庭！', 'success');
+      enterMainApp(data);
     }
   });
 
-  // 底部頁籤切換
-  document.querySelectorAll('.bottom-nav .nav-btn').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      switchMainTab(btn.getAttribute('data-tab'));
-    });
+  byId('manualRefreshBtn').addEventListener('click', refreshInBackground);
+  byId('userPill').addEventListener('click', openNicknameModal);
+  byId('editNicknameBtn').addEventListener('click', openNicknameModal);
+  byId('addTaskBtn').addEventListener('click', function () { openTaskModal(null); });
+  byId('jumpToRewardsBtn').addEventListener('click', function () { switchMainTab('points'); });
+  byId('batchCheckinBtn').addEventListener('click', submitBatchCheckin);
+  byId('claimAllRewardsBtn').addEventListener('click', function () {
+    claimRewards(this, 'claimAllRewards', {});
   });
 
-  // 獎勵橫幅跳轉
-  document.getElementById('jumpToRewardsBtn').addEventListener('click', function () {
-    switchMainTab('points');
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && AppState.initData && Date.now() - lastSyncAt > 15000) {
+      refreshInBackground();
+    }
   });
 
-  // 待辦分類篩選
-  document.querySelectorAll('#todoCategoryFilter .pill-btn').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      document.querySelectorAll('#todoCategoryFilter .pill-btn').forEach(function (b) { b.classList.remove('active'); });
-      btn.classList.add('active');
-      AppState.todoCategory = btn.getAttribute('data-cat');
-      renderTodoTab();
-    });
+  document.querySelectorAll('.bottom-nav .nav-item').forEach(function (btn) {
+    btn.addEventListener('click', function () { switchMainTab(btn.dataset.tab); });
   });
 
-  // 項目庫篩選與搜尋
-  document.getElementById('librarySearchInput').addEventListener('input', function (e) {
+  bindChipGroup('todoCategoryFilter', function (value) {
+    AppState.todoCategory = value;
+    // 切換篩選時清除選取，避免送出畫面上看不到的項目
+    AppState.selectedTaskIds.clear();
+    renderTodoTab();
+  });
+  bindChipGroup('libraryCategoryFilter', function (value) {
+    AppState.libraryCategory = value;
+    renderLibraryTab();
+  });
+  bindChipGroup('ledgerFilter', function (value) {
+    AppState.ledgerFilter = value;
+    AppState.ledgerLoaded = false;
+    loadPointLedger(1);
+  });
+
+  byId('librarySearchInput').addEventListener('input', function (e) {
     AppState.librarySearch = e.target.value.trim().toLowerCase();
     renderLibraryTab();
   });
-
-  document.querySelectorAll('#libraryCategoryFilter .pill-btn').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      document.querySelectorAll('#libraryCategoryFilter .pill-btn').forEach(function (b) { b.classList.remove('active'); });
-      btn.classList.add('active');
-      AppState.libraryCategory = btn.getAttribute('data-cat');
-      renderLibraryTab();
-    });
-  });
-
-  document.getElementById('showInactiveToggle').addEventListener('change', function (e) {
-    AppState.showInactive = Boolean(e.target.checked);
+  byId('showInactiveToggle').addEventListener('change', function (e) {
+    AppState.showInactive = e.target.checked;
     renderLibraryTab();
   });
 
-  document.getElementById('fabAddTaskBtn').addEventListener('click', function () {
-    openTaskModal(null);
-  });
-
-  // 點數頁籤互動
-  document.getElementById('redeemMimiBtn').addEventListener('click', function () {
-    showToast('迷米幣兌換功能將於第二階段開放，敬請期待！');
-  });
-
-  document.getElementById('toggleFamilyBoardBtn').addEventListener('click', function () {
-    const board = document.getElementById('familyBoardContainer');
-    const arrow = document.getElementById('familyBoardArrow');
-    const isHidden = board.classList.toggle('hidden');
-    arrow.className = isHidden ? 'fa-solid fa-chevron-down' : 'fa-solid fa-chevron-up';
-  });
-
-  document.getElementById('claimAllRewardsBtn').addEventListener('click', async function () {
-    const btn = this;
-    await withButtonLock(btn, async function () {
-      try {
-        const res = await callGasApi('claimAllRewards', {});
-        showToast('已領取 ' + res.claimedCount + ' 筆獎勵（+' + res.totalClaimedPoints + ' 點）');
-        await refreshInBackground();
-      } catch (err) {
-        showToast(err.message || '領取失敗');
-      }
+  byId('recordViewSwitch').addEventListener('click', function (e) {
+    const btn = e.target.closest('.seg-btn');
+    if (!btn) return;
+    AppState.recordView = btn.dataset.view;
+    this.querySelectorAll('.seg-btn').forEach(function (b) {
+      b.classList.toggle('active', b === btn);
+      b.setAttribute('aria-pressed', String(b === btn));
     });
+    byId('view-ledger').classList.toggle('hidden', AppState.recordView !== 'ledger');
+    byId('view-history').classList.toggle('hidden', AppState.recordView !== 'history');
+    loadLedgerIfVisible();
+  });
+  byId('ledgerMoreBtn').addEventListener('click', function () {
+    withButtonLock(this, function () { return loadPointLedger(AppState.ledgerPage + 1); });
   });
 
-  document.querySelectorAll('.sub-tab-btn').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      document.querySelectorAll('.sub-tab-btn').forEach(function (b) { b.classList.remove('active'); });
-      btn.classList.add('active');
-      AppState.activeSubtab = btn.getAttribute('data-subtab');
-      document.querySelectorAll('.subtab-panel').forEach(function (p) { p.classList.remove('active'); });
-      document.getElementById('subtab-' + AppState.activeSubtab).classList.add('active');
-      if (AppState.activeSubtab === 'ledger' && !AppState.ledgerLoaded) {
-        loadPointLedger({ silent: true });
-      }
-    });
+  byId('toggleAllSectionsBtn').addEventListener('click', function () {
+    const open = !areAllTodoSectionsOpen();
+    TODO_SECTION_KEYS.forEach(function (key) { setSectionOpen(key, open); });
+    updateToggleAllLabel();
   });
 
-  document.querySelectorAll('#ledgerFilterPills .pill-btn').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      document.querySelectorAll('#ledgerFilterPills .pill-btn').forEach(function (b) { b.classList.remove('active'); });
-      btn.classList.add('active');
-      AppState.ledgerFilter = btn.getAttribute('data-filter');
-      loadPointLedger({ silent: true });
-    });
-  });
+  // 清單內容會重繪，統一由主內容區代理事件
+  document.querySelector('.app-main').addEventListener('click', handleMainClick);
 
-  // Modal 關閉
-  document.getElementById('modalCloseBtn').addEventListener('click', closeModal);
-  document.getElementById('modalBackdrop').addEventListener('click', function (e) {
+  byId('modalCloseBtn').addEventListener('click', closeModal);
+  byId('modalBackdrop').addEventListener('click', function (e) {
     if (e.target.id === 'modalBackdrop') closeModal();
   });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && byId('modalBackdrop').classList.contains('is-open')) closeModal();
+  });
 
-  // 每分鐘更新待歸戶倒數顯示
+  // 每分鐘更新剩餘時數；有紀錄滿 12 小時時向後端取得結算結果
   setInterval(function () {
-    if (AppState.initData && AppState.activeTab === 'todo') {
-      renderPendingLogs();
-    }
+    if (!AppState.initData || document.visibilityState !== 'visible') return;
+    renderEditableSection();
+    renderCheckinHistory();
+    const hasExpired = AppState.initData.recentLogs.some(function (l) {
+      return l.status === 'PENDING' && !isLogEditable(l);
+    });
+    if (hasExpired) refreshInBackground();
   }, 60000);
+}
+
+function handleMainClick(e) {
+  const collapseBtn = e.target.closest('[data-collapse]');
+  if (collapseBtn) {
+    const key = collapseBtn.dataset.collapse;
+    setSectionOpen(key, !AppState.openSections[key]);
+    updateToggleAllLabel();
+    return;
+  }
+
+  const actionBtn = e.target.closest('[data-action]');
+  if (actionBtn) {
+    const id = actionBtn.dataset.id;
+    switch (actionBtn.dataset.action) {
+      case 'checkin': openCheckinModal(id); break;
+      case 'edit-task': openTaskModal(id); break;
+      case 'edit-log': openEditLogModal(id); break;
+      case 'delete-log': openDeleteLogModal(id); break;
+      case 'skip-points': openSkipPointsModal(id); break;
+      case 'restore-points': restorePoints(actionBtn, id); break;
+      case 'claim': claimRewards(actionBtn, 'claimReward', { rewardId: id }); break;
+      case 'show-rest':
+        AppState.expandedLists[id] = !AppState.expandedLists[id];
+        renderTodoTab();
+        break;
+    }
+    return;
+  }
+
+  const row = e.target.closest('.list-item--select');
+  if (row) toggleTaskSelection(row);
 }
 
 function switchMainTab(tabName) {
   AppState.activeTab = tabName;
-  document.querySelectorAll('.bottom-nav .nav-btn').forEach(function (b) {
-    b.classList.toggle('active', b.getAttribute('data-tab') === tabName);
+  document.querySelectorAll('.bottom-nav .nav-item').forEach(function (b) {
+    const isActive = b.dataset.tab === tabName;
+    b.classList.toggle('active', isActive);
+    if (isActive) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
   });
-  document.querySelectorAll('.tab-panel').forEach(function (p) {
-    p.classList.toggle('active', p.id === 'tab-' + tabName);
+  Object.keys(TAB_META).forEach(function (name) {
+    byId('tab-' + name).classList.toggle('active', name === tabName);
   });
-  if (tabName === 'points' && !AppState.ledgerLoaded) {
-    loadPointLedger({ silent: true });
-  }
+  byId('headerKicker').textContent = TAB_META[tabName].kicker;
+  byId('headerTitle').textContent = TAB_META[tabName].title;
+  window.scrollTo(0, 0);
+  updateActionBars();
+  loadLedgerIfVisible();
+}
+
+function updateActionBars() {
+  const showTodo = AppState.activeTab === 'todo' && AppState.selectedTaskIds.size > 0;
+  const showLibrary = AppState.activeTab === 'library';
+  byId('selectedCount').textContent = String(AppState.selectedTaskIds.size);
+  byId('todoActionBar').classList.toggle('hidden', !showTodo);
+  byId('libraryActionBar').classList.toggle('hidden', !showLibrary);
+  byId('appShell').classList.toggle('has-action-bar', showTodo || showLibrary);
 }
 
 function renderAll() {
   if (!AppState.initData) return;
-  const me = AppState.initData.currentUser;
-  const roleLabel = me.role === 'admin' ? '管理員' : '成員';
-  document.getElementById('headerUserText').textContent = me.displayName + '（' + roleLabel + '）';
+  const nickname = AppState.initData.currentUser.displayName;
+  byId('userPillName').textContent = nickname;
+  byId('userPill').setAttribute('aria-label', '修改暱稱，目前為 ' + nickname);
+  byId('libraryNickname').textContent = nickname;
   renderTodoTab();
-  renderLibraryTab();
   renderPointsTab();
+  renderLibraryTab();
+}
+
+/* ================= 共用元件 ================= */
+
+function setSectionOpen(key, isOpen) {
+  AppState.openSections[key] = isOpen;
+  const panel = byId('collapse-' + key);
+  const btn = document.querySelector('[data-collapse="' + key + '"]');
+  if (panel) panel.classList.toggle('is-open', isOpen);
+  if (btn) btn.setAttribute('aria-expanded', String(isOpen));
+}
+
+function renderCollapsibleCard(options) {
+  const isOpen = AppState.openSections[options.key];
+  return '<section class="card ' + (options.cardClass || '') + '">'
+    + '<h2 class="card-heading"><button type="button" class="card-head" data-collapse="' + options.key + '"'
+    + ' aria-expanded="' + isOpen + '" aria-controls="collapse-' + options.key + '">'
+    + '<span class="card-title"><i class="' + options.icon + '" aria-hidden="true"></i> ' + options.title
+    + (options.showDot ? ' <span class="dot" role="img" aria-label="有可編輯的紀錄"></span>' : '') + '</span>'
+    + '<span class="head-side"><span class="tag ' + (options.tagClass || '') + '">' + options.count + '</span>'
+    + '<i class="fa-solid fa-chevron-down chevron" aria-hidden="true"></i></span>'
+    + '</button></h2>'
+    + '<div id="collapse-' + options.key + '" class="collapse' + (isOpen ? ' is-open' : '') + '"><div>' + options.body + '</div></div>'
+    + '</section>';
+}
+
+function renderEmpty(icon, text) {
+  return '<div class="empty-state"><i class="' + icon + '" aria-hidden="true"></i>' + escapeHtml(text) + '</div>';
+}
+
+function renderCategoryTag(task) {
+  return task.category === 'cleaning'
+    ? '<span class="tag tag-cat-a">打掃</span>'
+    : '<span class="tag tag-cat-b">更換</span>';
+}
+
+/**
+ * 累積次數進度：只顯示次數與禮物圖示，不透露獎勵點數
+ */
+function renderMilestoneProgress(task) {
+  if (!task.hasMilestone) return '';
+  const p = AppState.initData.myProgress[task.taskId] || { cycleCount: 0, pendingCount: 0 };
+  const pct = Math.min(100, Math.round((p.cycleCount / task.milestoneCount) * 100));
+  return '<span class="item-progress">'
+    + '<span class="progress" role="progressbar" aria-label="累積次數" aria-valuenow="' + p.cycleCount + '" aria-valuemin="0" aria-valuemax="' + task.milestoneCount + '">'
+    + '<span class="progress-seg ' + (task.category === 'cleaning' ? 'progress-seg--a' : 'progress-seg--b') + '" style="width:' + pct + '%"></span></span>'
+    + '<span>' + p.cycleCount + ' / ' + task.milestoneCount + ' 次</span><i class="fa-solid fa-gift" aria-hidden="true"></i>'
+    + (p.pendingCount > 0 ? '<span>另有 ' + p.pendingCount + ' 筆確認中</span>' : '')
+    + '</span>';
+}
+
+/**
+ * 打卡紀錄列（12 小時內可編輯紀錄與打卡歷史共用）
+ */
+function renderLogItem(log, taskMap, userMap) {
+  const task = taskMap[log.taskId] || { name: '已移除的項目' };
+  const member = userMap[log.userId] || { displayName: '成員' };
+  const admin = isAdminUser();
+  const editable = isLogEditable(log);
+  const isMine = log.userId === AppState.initData.currentUser.userId;
+  const id = escapeHtml(log.logId);
+
+  let status = editable ? '<span class="tag tag-accent">' + formatEditableText(log) + '</span>' : '';
+  if (admin && log.skipPoints) status += '<span class="tag">不計點</span>';
+  if (admin && editable) {
+    status += log.skipPoints
+      ? '<button type="button" class="btn btn-sm" data-action="restore-points" data-id="' + id + '">復原</button>'
+      : '<button type="button" class="btn btn-sm" data-action="skip-points" data-id="' + id + '">不計點</button>';
+  }
+
+  let side = '';
+  if (editable && isMine) {
+    side = '<button type="button" class="btn-ghost-icon" data-action="edit-log" data-id="' + id + '" aria-label="編輯「' + escapeHtml(task.name) + '」紀錄"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>'
+      + '<button type="button" class="btn-ghost-icon danger" data-action="delete-log" data-id="' + id + '" aria-label="刪除「' + escapeHtml(task.name) + '」紀錄"><i class="fa-regular fa-trash-can" aria-hidden="true"></i></button>';
+  } else if (!editable) {
+    side = '<i class="fa-regular fa-circle-check done-check" role="img" aria-label="已完成"></i>';
+  }
+
+  return '<li class="list-item"><div class="item-main">'
+    + '<span class="item-title">' + escapeHtml(task.name) + '</span>'
+    + '<div class="item-meta"><span>' + escapeHtml(member.displayName) + '</span><span>完成日 ' + escapeHtml(log.completedDate) + '</span></div>'
+    + (log.note ? '<div class="item-meta">' + escapeHtml(log.note) + '</div>' : '')
+    + (admin && log.skipPointsNote ? '<div class="item-meta">內部備註：' + escapeHtml(log.skipPointsNote) + '</div>' : '')
+    + (status ? '<div class="item-meta">' + status + '</div>' : '')
+    + '</div>' + (side ? '<div class="item-actions">' + side + '</div>' : '') + '</li>';
 }
 
 /* ================= 頁籤 1：待辦 ================= */
 
 function renderTodoTab() {
   const data = AppState.initData;
-  const rewards = data.unclaimedRewards || [];
-  const banner = document.getElementById('rewardNoticeBanner');
+  const rewardCount = data.unclaimedRewards.length;
+  byId('rewardNoticeBanner').classList.toggle('hidden', rewardCount === 0);
+  byId('rewardBannerMsg').textContent = '你有 ' + rewardCount + ' 筆累積次數獎勵可領取';
 
-  if (rewards.length > 0) {
-    const totalPts = rewards.reduce(function (sum, r) { return sum + Number(r.bonusSnapshot || 0); }, 0);
-    document.getElementById('rewardBannerMsg').textContent =
-      '你有 ' + rewards.length + ' 筆累積次數獎勵可領取（共 +' + totalPts + ' 點）';
-    banner.classList.remove('hidden');
-  } else {
-    banner.classList.add('hidden');
-  }
+  const groups = { OVERDUE: [], DUE_TODAY: [], UPCOMING: [] };
+  data.tasks.forEach(function (t) {
+    if (!t.isActive || !groups[t.dueStatus]) return;
+    if (AppState.todoCategory !== 'all' && t.category !== AppState.todoCategory) return;
+    groups[t.dueStatus].push(t);
+  });
+  const byDue = function (a, b) { return a.dueDiffDays - b.dueDiffDays || a.shortId - b.shortId; };
+  Object.keys(groups).forEach(function (k) { groups[k].sort(byDue); });
 
-  const tasks = (data.tasks || []).filter(function (t) {
-    if (!t.isActive) return false;
-    if (AppState.todoCategory !== 'all' && t.category !== AppState.todoCategory) return false;
-    return t.dueStatus === 'OVERDUE' || t.dueStatus === 'DUE_TODAY' || t.dueStatus === 'UPCOMING';
+  // 移除已不在待辦清單中的選取
+  const visibleIds = new Set([].concat(groups.OVERDUE, groups.DUE_TODAY, groups.UPCOMING).map(function (t) { return t.taskId; }));
+  AppState.selectedTaskIds.forEach(function (id) {
+    if (!visibleIds.has(id)) AppState.selectedTaskIds.delete(id);
   });
 
-  const overdue = tasks.filter(function (t) { return t.dueStatus === 'OVERDUE'; })
-    .sort(function (a, b) { return a.dueDiffDays - b.dueDiffDays; });
-  const dueToday = tasks.filter(function (t) { return t.dueStatus === 'DUE_TODAY'; });
-  const upcoming = tasks.filter(function (t) { return t.dueStatus === 'UPCOMING'; })
-    .sort(function (a, b) { return a.dueDiffDays - b.dueDiffDays; });
-
-  const container = document.getElementById('todoListContainer');
-  if (overdue.length === 0 && dueToday.length === 0 && upcoming.length === 0) {
-    container.innerHTML = '<div class="empty-state"><i class="fa-solid fa-check-circle"></i> 目前沒有逾期或近期到期的待辦項目！</div>';
-  } else {
-    let html = '';
-    if (overdue.length > 0) {
-      html += renderTodoGroup('已逾期', overdue);
-    }
-    if (dueToday.length > 0) {
-      html += renderTodoGroup('今日到期', dueToday);
-    }
-    if (upcoming.length > 0) {
-      html += renderTodoGroup('3 天內即將到期', upcoming);
-    }
-    container.innerHTML = html;
-    bindTodoCardEvents(container);
-  }
-
-  renderPendingLogs();
-}
-
-function renderTodoGroup(title, list) {
-  const cards = list.map(function (t) {
-    const isCleaning = t.category === 'cleaning';
-    const catBadge = isCleaning
-      ? '<span class="badge badge-sage"><i class="fa-solid fa-broom"></i> 打掃</span>'
-      : '<span class="badge badge-coral"><i class="fa-solid fa-arrows-rotate"></i> 更換</span>';
-
-    let dueBadge = '';
-    if (t.dueStatus === 'OVERDUE') {
-      dueBadge = '<span class="badge badge-coral">已逾期 ' + Math.abs(t.dueDiffDays) + ' 天</span>';
-    } else if (t.dueStatus === 'DUE_TODAY') {
-      dueBadge = '<span class="badge badge-apricot">今日到期</span>';
-    } else {
-      dueBadge = '<span class="badge badge-subtle">' + t.dueDiffDays + ' 天後到期</span>';
-    }
-
-    const ptsBadge = t.points > 0 ? ('<span class="badge badge-sage">+' + t.points + ' 點</span>') : '';
-    const prog = (AppState.initData.myProgress || {})[t.taskId] || { cycleCount: 0, pendingCount: 0 };
-    let progressHtml = '';
-    if (t.milestoneCount > 0 && t.milestoneBonus > 0) {
-      const pct = Math.min(100, Math.round((prog.cycleCount / t.milestoneCount) * 100));
-      const pendingHint = prog.pendingCount > 0 ? ('（另有 ' + prog.pendingCount + ' 筆待歸戶）') : '';
-      progressHtml = '<div class="mini-progress-wrap">'
-        + '<div class="mini-progress-label"><span>累積進度：' + prog.cycleCount + '/' + t.milestoneCount + ' 次' + pendingHint + '</span>'
-        + '<span>贈 ' + t.milestoneBonus + ' 點</span></div>'
-        + '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div>'
-        + '</div>';
-    }
-
-    return '<div class="card">'
-      + '<div class="card-top">'
-      + '  <div class="card-title-wrap">'
-      + '    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">' + catBadge + dueBadge + ptsBadge + '</div>'
-      + '    <h3 class="card-title">#' + t.shortId + ' ' + escapeHtml(t.name) + '</h3>'
-      + '    <div class="card-meta">上次完成：' + (t.lastDoneDate || '尚無紀錄') + '</div>'
-      + '  </div>'
-      + '</div>'
-      + progressHtml
-      + '<div class="card-actions">'
-      + '  <button type="button" class="btn btn-primary btn-sm js-quick-checkin" data-task-id="' + escapeHtml(t.taskId) + '">'
-      + '    <i class="fa-solid fa-check"></i> 快速今日打卡</button>'
-      + '  <button type="button" class="btn btn-subtle btn-sm js-open-checkin-modal" data-task-id="' + escapeHtml(t.taskId) + '">'
-      + '    <i class="fa-solid fa-calendar-day"></i> 補打卡 / 說明</button>'
-      + '</div>'
-      + '</div>';
-  }).join('');
-
-  return '<div class="section-block">'
-    + '<div class="section-header"><h2 class="section-title">' + escapeHtml(title) + '</h2>'
-    + '<span class="count-badge">' + list.length + '</span></div>'
-    + '<div class="card-list">' + cards + '</div></div>';
-}
-
-function bindTodoCardEvents(container) {
-  container.querySelectorAll('.js-quick-checkin').forEach(function (btn) {
-    btn.addEventListener('click', async function () {
-      const taskId = btn.getAttribute('data-task-id');
-      await withButtonLock(btn, async function () {
-        try {
-          await callGasApi('createCheckin', {
-            taskId: taskId,
-            completedDate: AppState.initData.stats.today,
-            note: ''
-          });
-          showToast('打卡完成！將於 12 小時後自動歸戶');
-          await refreshInBackground();
-        } catch (err) {
-          showToast(err.message || '打卡失敗');
-        }
-      });
+  let html = '';
+  if (groups.OVERDUE.length > 0) {
+    html += renderCollapsibleCard({
+      key: 'overdue', title: '已逾期', icon: 'fa-regular fa-bell', cardClass: 'card--alert', tagClass: 'tag-danger',
+      count: groups.OVERDUE.length, body: renderTodoList('overdue', groups.OVERDUE)
     });
+  }
+  html += renderCollapsibleCard({
+    key: 'today', title: '今日到期', icon: 'fa-regular fa-calendar-check', tagClass: 'tag-accent',
+    count: groups.DUE_TODAY.length,
+    body: groups.DUE_TODAY.length > 0
+      ? renderTodoList('today', groups.DUE_TODAY)
+      : renderEmpty('fa-regular fa-circle-check', '今天沒有到期的項目')
   });
-
-  container.querySelectorAll('.js-open-checkin-modal').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      openCheckinModal(btn.getAttribute('data-task-id'));
+  if (groups.UPCOMING.length > 0) {
+    html += renderCollapsibleCard({
+      key: 'upcoming', title: '3 天內即將到期', icon: 'fa-regular fa-calendar', tagClass: 'tag-caution',
+      count: groups.UPCOMING.length, body: renderTodoList('upcoming', groups.UPCOMING)
     });
-  });
+  }
+  html += '<div id="editableSection"></div>';
+
+  byId('todoSections').innerHTML = html;
+  renderEditableSection();
+  updateToggleAllLabel();
+  updateActionBars();
 }
 
-function renderPendingLogs() {
-  const data = AppState.initData;
-  const me = data.currentUser;
+function renderTodoList(key, tasks) {
+  const showAll = AppState.expandedLists[key];
+  const visible = showAll ? tasks : tasks.slice(0, LONG_LIST_LIMIT);
+  const restCount = tasks.length - LONG_LIST_LIMIT;
+  return '<ul class="item-list">' + visible.map(renderTodoItem).join('') + '</ul>'
+    + (restCount > 0
+      ? '<button type="button" class="btn btn-block show-rest" data-action="show-rest" data-id="' + key + '">' + (showAll ? '收起' : '顯示其餘 ' + restCount + ' 筆') + '</button>'
+      : '');
+}
+
+function renderTodoItem(t) {
+  const isSelected = AppState.selectedTaskIds.has(t.taskId);
+  let due = '<span class="tag tag-accent">今日到期</span>';
+  if (t.dueStatus === 'OVERDUE') due = '<span class="tag tag-danger">逾期 ' + Math.abs(t.dueDiffDays) + ' 天</span>';
+  if (t.dueStatus === 'UPCOMING') due = '<span class="tag tag-caution">剩 ' + t.dueDiffDays + ' 天</span>';
+  const id = escapeHtml(t.taskId);
+
+  return '<li class="list-item list-item--select' + (isSelected ? ' is-selected' : '') + '" data-task-id="' + id + '">'
+    + '<button type="button" class="item-select" aria-pressed="' + isSelected + '">'
+    + '<span class="check-box" aria-hidden="true"><i class="fa-solid fa-check"></i></span>'
+    + '<span class="item-main"><span class="item-title">' + escapeHtml(t.name) + '</span>'
+    + '<span class="item-meta">' + renderCategoryTag(t) + due + '</span>'
+    + renderMilestoneProgress(t) + '</span></button>'
+    + '<div class="item-actions"><button type="button" class="btn-ghost-icon" data-action="checkin" data-id="' + id + '" aria-label="補打卡、備註與說明：' + escapeHtml(t.name) + '">'
+    + '<i class="fa-regular fa-calendar-plus" aria-hidden="true"></i></button></div></li>';
+}
+
+function renderEditableSection() {
+  const container = byId('editableSection');
+  if (!container) return;
+  const logs = AppState.initData.recentLogs.filter(isLogEditable);
   const taskMap = getTaskMap();
   const userMap = getUserMap();
-  const nowMs = getServerNowMs();
-
-  const lockWindowLogs = (data.recentLogs || []).filter(function (l) {
-    const in12h = (nowMs - new Date(l.createdAt).getTime()) < 12 * 3600 * 1000;
-    return in12h && (l.status === 'PENDING' || l.status === 'REJECTED');
-  });
-
-  document.getElementById('pendingLogsCountBadge').textContent = String(lockWindowLogs.length);
-  const container = document.getElementById('pendingLogsContainer');
-
-  if (lockWindowLogs.length === 0) {
-    container.innerHTML = '<div class="empty-state">目前沒有 12 小時內的待歸戶或暫駁回紀錄。</div>';
-    return;
-  }
-
-  container.innerHTML = lockWindowLogs.map(function (l) {
-    const task = taskMap[l.taskId] || { name: '已移除項目', shortId: '-' };
-    const member = userMap[l.userId] || { displayName: '成員' };
-    const isMine = l.userId === me.userId;
-    const isAdmin = me.role === 'admin';
-
-    const statusBadge = l.status === 'PENDING'
-      ? '<span class="badge badge-apricot"><i class="fa-solid fa-clock"></i> ' + formatRemainingLockText(l.createdAt) + '</span>'
-      : '<span class="badge badge-coral"><i class="fa-solid fa-ban"></i> 不可歸戶</span>';
-
-    let btns = '';
-    if (isMine && l.status === 'PENDING') {
-      btns += '<button type="button" class="btn btn-subtle btn-sm js-edit-log" data-log-id="' + escapeHtml(l.logId) + '">編輯</button>';
-      btns += '<button type="button" class="btn btn-coral-outline btn-sm js-delete-log" data-log-id="' + escapeHtml(l.logId) + '">刪除</button>';
-    }
-    if (isAdmin && l.status === 'PENDING') {
-      btns += '<button type="button" class="btn btn-coral-outline btn-sm js-reject-log" data-log-id="' + escapeHtml(l.logId) + '"><i class="fa-solid fa-shield-halved"></i> 不可歸戶</button>';
-    }
-    if (isAdmin && l.status === 'REJECTED') {
-      btns += '<button type="button" class="btn btn-apricot-outline btn-sm js-undo-reject-log" data-log-id="' + escapeHtml(l.logId) + '">撤銷駁回</button>';
-    }
-
-    return '<div class="card">'
-      + '<div class="card-top">'
-      + '  <div class="card-title-wrap">'
-      + '    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">' + statusBadge
-      + (l.pointsSnapshot > 0 ? '<span class="badge badge-sage">+' + l.pointsSnapshot + ' 點</span>' : '')
-      + '    </div>'
-      + '    <h3 class="card-title">' + escapeHtml(member.displayName) + ' 完成「' + escapeHtml(task.name) + '」</h3>'
-      + '    <div class="card-meta">完成日：' + escapeHtml(l.completedDate) + (l.note ? ('｜備註：' + escapeHtml(l.note)) : '') + '</div>'
-      + (l.rejectReason ? '<div class="card-meta" style="color:var(--coral-text);">原因：' + escapeHtml(l.rejectReason) + '</div>' : '')
-      + '  </div>'
-      + '</div>'
-      + (btns ? '<div class="card-actions">' + btns + '</div>' : '')
-      + '</div>';
-  }).join('');
-
-  container.querySelectorAll('.js-edit-log').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      openEditLogModal(btn.getAttribute('data-log-id'));
-    });
-  });
-
-  container.querySelectorAll('.js-delete-log').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      openConfirmModal('刪除打卡紀錄', '確定要刪除此筆打卡紀錄嗎？刪除後將不計入點數與到期日。', async function (confirmBtn) {
-        await withButtonLock(confirmBtn, async function () {
-          await callGasApi('deleteCheckin', { logId: btn.getAttribute('data-log-id') });
-          closeModal();
-          showToast('已刪除打卡紀錄');
-          await refreshInBackground();
-        });
-      });
-    });
-  });
-
-  container.querySelectorAll('.js-reject-log').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      openRejectLogModal(btn.getAttribute('data-log-id'));
-    });
-  });
-
-  container.querySelectorAll('.js-undo-reject-log').forEach(function (btn) {
-    btn.addEventListener('click', async function () {
-      await withButtonLock(btn, async function () {
-        try {
-          await callGasApi('undoRejectCheckin', { logId: btn.getAttribute('data-log-id') });
-          showToast('已撤銷不可歸戶狀態');
-          await refreshInBackground();
-        } catch (err) {
-          showToast(err.message || '撤銷失敗');
-        }
-      });
-    });
+  container.innerHTML = renderCollapsibleCard({
+    key: 'editable', title: '12 小時內可編輯紀錄', icon: 'fa-regular fa-clock', count: logs.length, showDot: logs.length > 0,
+    body: logs.length > 0
+      ? '<ul class="item-list">' + logs.map(function (l) { return renderLogItem(l, taskMap, userMap); }).join('') + '</ul>'
+      : renderEmpty('fa-regular fa-clock', '目前沒有可編輯的打卡紀錄')
   });
 }
 
-/* ================= 頁籤 2：項目庫 ================= */
-
-function renderLibraryTab() {
-  const tasks = (AppState.initData.tasks || []).filter(function (t) {
-    if (!AppState.showInactive && !t.isActive) return false;
-    if (AppState.libraryCategory !== 'all' && t.category !== AppState.libraryCategory) return false;
-    if (AppState.librarySearch) {
-      const hay = ('#' + t.shortId + ' ' + t.name + ' ' + t.description).toLowerCase();
-      if (hay.indexOf(AppState.librarySearch) === -1) return false;
-    }
-    return true;
-  }).sort(function (a, b) { return a.shortId - b.shortId; });
-
-  const container = document.getElementById('libraryListContainer');
-  if (tasks.length === 0) {
-    container.innerHTML = '<div class="empty-state">找不到符合條件的項目。</div>';
-    return;
-  }
-
-  container.innerHTML = tasks.map(function (t) {
-    const catBadge = t.category === 'cleaning'
-      ? '<span class="badge badge-sage"><i class="fa-solid fa-broom"></i> 打掃</span>'
-      : '<span class="badge badge-coral"><i class="fa-solid fa-arrows-rotate"></i> 更換</span>';
-    const inactiveBadge = !t.isActive ? '<span class="badge badge-subtle">已停用</span>' : '';
-    const cycleText = t.intervalDays > 0 ? ('每 ' + t.intervalDays + ' 天') : '不定期 / 純紀錄';
-    const rewardText = (t.milestoneCount > 0 && t.milestoneBonus > 0)
-      ? ('｜滿 ' + t.milestoneCount + ' 次贈 +' + t.milestoneBonus + ' 點')
-      : '';
-
-    return '<div class="card">'
-      + '<div class="card-top">'
-      + '  <div class="card-title-wrap">'
-      + '    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px;">' + catBadge + inactiveBadge
-      + (t.points > 0 ? '<span class="badge badge-apricot">+' + t.points + ' 點</span>' : '')
-      + '    </div>'
-      + '    <h3 class="card-title">#' + t.shortId + ' ' + escapeHtml(t.name) + '</h3>'
-      + '    <div class="card-meta">週期：' + cycleText + rewardText + '</div>'
-      + '    <div class="card-meta">上次完成：' + (t.lastDoneDate || '無') + (t.nextDueDate ? ('｜下次到期：' + t.nextDueDate) : '') + '</div>'
-      + '  </div>'
-      + '</div>'
-      + '<div class="card-actions">'
-      + (t.isActive ? '<button type="button" class="btn btn-primary btn-sm js-lib-checkin" data-task-id="' + escapeHtml(t.taskId) + '">打卡</button>' : '')
-      + '  <button type="button" class="btn btn-subtle btn-sm js-lib-edit" data-task-id="' + escapeHtml(t.taskId) + '">編輯設定</button>'
-      + '</div>'
-      + '</div>';
-  }).join('');
-
-  container.querySelectorAll('.js-lib-checkin').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      openCheckinModal(btn.getAttribute('data-task-id'));
-    });
-  });
-
-  container.querySelectorAll('.js-lib-edit').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      openTaskModal(btn.getAttribute('data-task-id'));
-    });
+function areAllTodoSectionsOpen() {
+  return TODO_SECTION_KEYS.every(function (key) {
+    return !byId('collapse-' + key) || AppState.openSections[key];
   });
 }
 
-/* ================= 頁籤 3：點數與紀錄 ================= */
+function updateToggleAllLabel() {
+  byId('toggleAllSectionsBtn').textContent = areAllTodoSectionsOpen() ? '全部收合' : '全部展開';
+}
+
+function toggleTaskSelection(row) {
+  const taskId = row.dataset.taskId;
+  const isSelected = !AppState.selectedTaskIds.has(taskId);
+  if (isSelected) AppState.selectedTaskIds.add(taskId);
+  else AppState.selectedTaskIds.delete(taskId);
+  row.classList.toggle('is-selected', isSelected);
+  row.querySelector('.item-select').setAttribute('aria-pressed', String(isSelected));
+  updateActionBars();
+}
+
+async function submitBatchCheckin() {
+  const taskIds = Array.from(AppState.selectedTaskIds);
+  if (taskIds.length === 0) return;
+  // 不帶日期，由伺服器以台北時間當日為準
+  const res = await runWrite(byId('batchCheckinBtn'), 'createCheckin', {
+    items: taskIds.map(function (id) { return { taskId: id }; })
+  }, '打卡失敗');
+  if (!res) return;
+
+  taskIds.forEach(function (id) { AppState.selectedTaskIds.delete(id); });
+  renderTodoTab();
+  if (res.createdLogs.length > 0) {
+    showToast('已完成 ' + res.createdLogs.length + ' 項打卡，12 小時內可編輯', 'success');
+  }
+  if (res.skippedItems.length > 0) {
+    showToast('今天已打過卡，略過：' + res.skippedItems.map(function (s) { return s.name; }).join('、'), 'warn', 4000);
+  }
+  await refreshInBackground();
+}
+
+/* ================= 頁籤 2：點數與紀錄 ================= */
 
 function renderPointsTab() {
   const data = AppState.initData;
-  const me = data.currentUser;
-  const stats = data.stats;
+  byId('myBalanceValue').textContent = String(data.currentUser.cachedBalance);
+  byId('myMonthEarnedValue').textContent = String(data.stats.monthEarnedPoints);
 
-  document.getElementById('myBalanceValue').textContent = String(me.cachedBalance || 0);
-  document.getElementById('myPendingPointsValue').textContent = String(stats.pendingPoints || 0);
-  document.getElementById('myMonthEarnedValue').textContent = String(stats.monthEarnedPoints || 0);
-
-  // 家庭成員小榜
-  const board = document.getElementById('familyBoardContainer');
-  board.innerHTML = (data.familySummary || []).map(function (m) {
-    return '<div class="family-member-row">'
-      + '<span><strong>' + escapeHtml(m.displayName) + '</strong></span>'
-      + '<span>可用 <strong>' + m.cachedBalance + '</strong> 點｜待歸戶 ' + m.pendingPoints + ' 點</span>'
-      + '</div>';
+  byId('familyList').innerHTML = data.familySummary.map(function (m) {
+    return '<li class="list-item"><span class="item-title">' + escapeHtml(m.displayName) + '</span>'
+      + '<span class="item-meta"><span>本月已獲得 ' + m.monthEarnedPoints + ' 點</span><span>可用 ' + m.cachedBalance + ' 點</span></span></li>';
   }).join('');
 
-  // 未領取次數獎勵
-  const rewards = data.unclaimedRewards || [];
-  const claimAllBtn = document.getElementById('claimAllRewardsBtn');
-  claimAllBtn.classList.toggle('hidden', rewards.length <= 1);
-
-  const rewardsContainer = document.getElementById('unclaimedRewardsContainer');
-  if (rewards.length === 0) {
-    rewardsContainer.innerHTML = '';
-  } else {
-    rewardsContainer.innerHTML = rewards.map(function (r) {
-      return '<div class="card" style="background-color:var(--apricot-bg);">'
-        + '<div class="card-top">'
-        + '  <div class="card-title-wrap">'
-        + '    <h3 class="card-title">' + escapeHtml(r.taskNameSnapshot) + '</h3>'
-        + '    <div class="card-meta">完成滿 ' + r.milestoneCountSnapshot + ' 次達標獎勵</div>'
-        + '  </div>'
-        + '  <button type="button" class="btn btn-apricot btn-sm js-claim-reward" data-reward-id="' + escapeHtml(r.rewardId) + '">'
-        + '    領取 +' + r.bonusSnapshot + ' 點</button>'
-        + '</div>'
-        + '</div>';
-    }).join('');
-
-    rewardsContainer.querySelectorAll('.js-claim-reward').forEach(function (btn) {
-      btn.addEventListener('click', async function () {
-        await withButtonLock(btn, async function () {
-          try {
-            const res = await callGasApi('claimReward', { rewardId: btn.getAttribute('data-reward-id') });
-            showToast('成功領取 +' + res.totalClaimedPoints + ' 點！');
-            await refreshInBackground();
-          } catch (err) {
-            showToast(err.message || '領取失敗');
-          }
-        });
-      });
-    });
-  }
-
-  // 有設定獎勵之項目累積進度
-  const milestoneTasks = (data.tasks || []).filter(function (t) {
-    return t.isActive && t.milestoneCount > 0 && t.milestoneBonus > 0;
-  });
-  const progContainer = document.getElementById('milestoneProgressContainer');
-  if (milestoneTasks.length === 0) {
-    progContainer.innerHTML = '<div class="empty-state">尚未設定任何累積次數獎勵項目。</div>';
-  } else {
-    progContainer.innerHTML = milestoneTasks.map(function (t) {
-      const p = (data.myProgress || {})[t.taskId] || { cycleCount: 0, pendingCount: 0 };
-      const pct = Math.min(100, Math.round((p.cycleCount / t.milestoneCount) * 100));
-      const pendingText = p.pendingCount > 0 ? ('｜待歸戶 ' + p.pendingCount + ' 筆') : '';
-      return '<div class="card">'
-        + '<div class="mini-progress-label"><strong>' + escapeHtml(t.name) + '</strong><span>贈 +' + t.milestoneBonus + ' 點</span></div>'
-        + '<div class="mini-progress-label"><span>目前累積 ' + p.cycleCount + ' / ' + t.milestoneCount + ' 次' + pendingText + '</span></div>'
-        + '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div>'
-        + '</div>';
-    }).join('');
-  }
-
+  renderRewards();
   renderCheckinHistory();
 }
 
-async function loadPointLedger(options) {
-  const container = document.getElementById('ledgerListContainer');
-  if (!AppState.ledgerLoaded) {
-    container.innerHTML = '<div class="empty-state">載入點數明細中...</div>';
+function renderRewards() {
+  const data = AppState.initData;
+  const rewards = data.unclaimedRewards;
+  byId('claimAllRewardsBtn').classList.toggle('hidden', rewards.length <= 1);
+
+  let html = '';
+  if (rewards.length > 0) {
+    html += '<ul class="item-list">' + rewards.map(function (r) {
+      return '<li class="list-item is-selected"><div class="item-main"><span class="item-title">' + escapeHtml(r.taskNameSnapshot) + '</span>'
+        + '<span class="item-meta">完成滿 ' + r.milestoneCountSnapshot + ' 次</span></div>'
+        + '<button type="button" class="btn btn-sm" data-action="claim" data-id="' + escapeHtml(r.rewardId) + '">領取獎勵</button></li>';
+    }).join('') + '</ul><h3 class="subsection-title">目前進度</h3>';
+  }
+
+  const tasks = data.tasks.filter(function (t) { return t.isActive && t.hasMilestone; });
+  html += tasks.length > 0
+    ? '<ul class="item-list">' + tasks.map(function (t) {
+      return '<li class="list-item"><div class="item-main"><span class="item-title">' + escapeHtml(t.name) + '</span>' + renderMilestoneProgress(t) + '</div></li>';
+    }).join('') + '</ul>'
+    : renderEmpty('fa-solid fa-gift', '目前沒有設定次數獎勵的項目');
+  byId('rewardsContainer').innerHTML = html;
+}
+
+async function claimRewards(button, action, payload) {
+  const res = await runWrite(button, action, payload, '領取失敗');
+  if (!res) return;
+  const total = '已獲得 +' + res.totalClaimedBonus + ' 點！';
+  showToast(total, 'success');
+  openModal('開獎結果', '<div class="reveal"><i class="fa-solid fa-gift" aria-hidden="true"></i>'
+    + '<div class="reveal-points">' + total + '</div><div class="hint">可用餘額 ' + res.newBalance + ' 點</div></div>'
+    + (res.claimedItems.length > 1 ? '<ul class="item-list">' + res.claimedItems.map(function (c) {
+      return '<li class="list-item"><div class="item-main"><span class="item-title">' + escapeHtml(c.taskNameSnapshot) + '</span>'
+        + '<span class="item-meta">完成滿 ' + c.milestoneCountSnapshot + ' 次</span></div><span class="amount amount--plus">+' + c.bonus + '</span></li>';
+    }).join('') + '</ul>' : '')
+    + '<button type="button" class="btn btn-primary btn-block" data-modal-close>太好了</button>');
+  await refreshInBackground();
+}
+
+function loadLedgerIfVisible() {
+  if (AppState.activeTab === 'points' && AppState.recordView === 'ledger' && !AppState.ledgerLoaded) {
+    loadPointLedger(1);
+  }
+}
+
+async function loadPointLedger(page) {
+  const requestId = ++AppState.ledgerRequestId;
+  const container = byId('ledgerContainer');
+  if (page === 1 && AppState.ledgerItems.length === 0) {
+    container.innerHTML = '<div class="skeleton" role="status" aria-label="載入點數明細中"></div>';
   }
   try {
-    const res = await callGasApi('getPointLedger', { filter: AppState.ledgerFilter }, options || { silent: true });
-    AppState.ledgerItems = res.items || [];
+    const res = await callGasApi('getPointLedger', { filter: AppState.ledgerFilter, page: page }, { silent: true });
+    // 快速切換篩選時只採用最後一次請求的結果
+    if (requestId !== AppState.ledgerRequestId) return;
+    AppState.ledgerItems = page === 1 ? res.items : AppState.ledgerItems.concat(res.items);
+    AppState.ledgerPage = res.page;
+    AppState.ledgerStats = res.stats;
     AppState.ledgerLoaded = true;
+    byId('ledgerMoreBtn').classList.toggle('hidden', !res.hasMore);
     renderPointLedger();
   } catch (err) {
-    container.innerHTML = '<div class="empty-state">無法載入明細：' + escapeHtml(err.message) + '</div>';
+    if (requestId !== AppState.ledgerRequestId) return;
+    if (page > 1) {
+      showToast(err.message || '載入失敗', 'error');
+      return;
+    }
+    AppState.ledgerItems = [];
+    byId('ledgerMoreBtn').classList.add('hidden');
+    container.innerHTML = renderEmpty('fa-solid fa-circle-exclamation', '無法載入點數明細：' + (err.message || '請稍後重試'));
   }
+}
+
+function getLedgerIcon(item) {
+  if (item.type === 'EARN_MILESTONE') return 'fa-solid fa-gift';
+  if (item.type === 'REDEEM_MIMI') return 'fa-solid fa-coins';
+  if (item.type === 'ADMIN_ADJUST') return 'fa-solid fa-sliders';
+  return 'fa-regular fa-square-check';
 }
 
 function renderPointLedger() {
-  const container = document.getElementById('ledgerListContainer');
-  const items = AppState.ledgerItems || [];
-  if (items.length === 0) {
-    container.innerHTML = '<div class="empty-state">目前沒有符合條件的點數紀錄。</div>';
-    return;
-  }
-  container.innerHTML = items.map(function (l) {
-    const amt = Number(l.amount || 0);
-    const amtClass = amt >= 0 ? 'text-positive' : 'text-negative';
-    const amtText = amt >= 0 ? ('+' + amt) : String(amt);
-    const timeText = String(l.createdAt || '').slice(0, 16).replace('T', ' ');
-    return '<div class="card">'
-      + '<div class="card-top">'
-      + '  <div class="card-title-wrap">'
-      + '    <h3 class="card-title">' + escapeHtml(l.title) + '</h3>'
-      + '    <div class="card-meta">' + escapeHtml(timeText) + '｜結餘 ' + l.balanceAfter + ' 點</div>'
-      + '  </div>'
-      + '  <div class="' + amtClass + '" style="font-size:16px;">' + amtText + ' 點</div>'
-      + '</div>'
-      + '</div>';
-  }).join('');
+  const stats = AppState.ledgerStats;
+  const summary = '<p class="hint">本月已獲得 ' + stats.monthEarnedPoints + ' 點，已使用 ' + stats.monthSpentPoints + ' 點</p>';
+  const items = AppState.ledgerItems;
+  byId('ledgerContainer').innerHTML = items.length === 0
+    ? summary + renderEmpty('fa-regular fa-folder-open', '沒有符合條件的點數紀錄')
+    : summary + '<ul class="item-list show-rest">' + items.map(function (l) {
+      const isPlus = l.amount >= 0;
+      return '<li class="list-item"><i class="' + getLedgerIcon(l) + ' hint" aria-hidden="true"></i><div class="item-main"><span class="item-title">' + escapeHtml(l.title) + '</span>'
+        + '<div class="item-meta"><span>' + escapeHtml(String(l.createdAt).slice(0, 16).replace('T', ' ')) + '</span><span>結餘 ' + l.balanceAfter + ' 點</span></div></div>'
+        + '<span class="amount ' + (isPlus ? 'amount--plus' : 'amount--minus') + '">' + (isPlus ? '+' : '') + l.amount + '</span></li>';
+    }).join('') + '</ul>';
 }
 
 function renderCheckinHistory() {
-  const logs = AppState.initData.recentLogs || [];
-  const taskMap = getTaskMap();
-  const userMap = getUserMap();
-  const container = document.getElementById('historyListContainer');
-
+  const container = byId('view-history');
+  const logs = AppState.initData.recentLogs;
   if (logs.length === 0) {
-    container.innerHTML = '<div class="empty-state">近 30 天尚無打卡歷史紀錄。</div>';
+    container.innerHTML = renderEmpty('fa-regular fa-calendar', '近 30 天沒有打卡紀錄');
     return;
   }
+  const taskMap = getTaskMap();
+  const userMap = getUserMap();
+  const groups = {};
+  logs.forEach(function (l) { (groups[l.completedDate] = groups[l.completedDate] || []).push(l); });
+  container.innerHTML = '<div class="timeline">' + Object.keys(groups).sort().reverse().map(function (date) {
+    return '<div class="timeline-group"><h3 class="timeline-day">' + escapeHtml(date) + '</h3><ul class="item-list">'
+      + groups[date].map(function (l) { return renderLogItem(l, taskMap, userMap); }).join('') + '</ul></div>';
+  }).join('') + '</div>';
+}
 
-  container.innerHTML = logs.map(function (l) {
-    const task = taskMap[l.taskId] || { name: '項目' };
-    const member = userMap[l.userId] || { displayName: '成員' };
-    let badge = '<span class="badge badge-apricot">待歸戶</span>';
-    if (l.status === 'SETTLED') badge = '<span class="badge badge-sage">已歸戶</span>';
-    if (l.status === 'REJECTED') badge = '<span class="badge badge-coral">不可歸戶</span>';
+/* ================= 頁籤 3：項目庫 ================= */
 
-    return '<div class="card">'
-      + '<div class="card-top">'
-      + '  <div class="card-title-wrap">'
-      + '    <div style="margin-bottom:4px;">' + badge + '</div>'
-      + '    <h3 class="card-title">' + escapeHtml(member.displayName) + ' · ' + escapeHtml(task.name) + '</h3>'
-      + '    <div class="card-meta">完成日：' + escapeHtml(l.completedDate) + (l.note ? ('｜' + escapeHtml(l.note)) : '') + '</div>'
-      + (l.rejectReason ? '<div class="card-meta" style="color:var(--coral-text);">駁回原因：' + escapeHtml(l.rejectReason) + '</div>' : '')
-      + '  </div>'
-      + '</div>'
-      + '</div>';
+function renderLibraryTab() {
+  const allTasks = AppState.initData.tasks;
+  byId('activeTaskCount').textContent = String(allTasks.filter(function (t) { return t.isActive; }).length);
+
+  const tasks = allTasks.filter(function (t) {
+    if (!AppState.showInactive && !t.isActive) return false;
+    if (!AppState.librarySearch) return true;
+    return ('#' + t.shortId + ' ' + t.name + ' ' + t.description).toLowerCase().indexOf(AppState.librarySearch) !== -1;
+  }).sort(function (a, b) { return a.shortId - b.shortId; });
+
+  byId('librarySections').innerHTML = [
+    { key: 'cleaning', title: '打掃類', icon: 'fa-solid fa-broom', cardClass: 'card--cat-a', tagClass: 'tag-cat-a' },
+    { key: 'maintenance', title: '物品更換類', icon: 'fa-solid fa-arrows-rotate', cardClass: 'card--cat-b', tagClass: 'tag-cat-b' }
+  ].filter(function (c) {
+    return AppState.libraryCategory === 'all' || AppState.libraryCategory === c.key;
+  }).map(function (c) {
+    const list = tasks.filter(function (t) { return t.category === c.key; });
+    c.count = list.length;
+    c.body = list.length > 0
+      ? '<ul class="item-list">' + list.map(renderLibraryItem).join('') + '</ul>'
+      : renderEmpty('fa-regular fa-folder-open', AppState.librarySearch ? '找不到符合的項目' : '尚無項目，可由下方新增');
+    return renderCollapsibleCard(c);
   }).join('');
 }
 
-/* ================= Modal 對話框 ================= */
+function renderLibraryItem(t) {
+  const id = escapeHtml(t.taskId);
+  const name = escapeHtml(t.name);
+  return '<li class="list-item' + (t.isActive ? '' : ' is-inactive') + '"><div class="item-main">'
+    + '<span class="item-title">#' + t.shortId + ' ' + name + '</span>'
+    + '<div class="item-meta"><span>' + (t.intervalDays > 0 ? '每 ' + t.intervalDays + ' 天' : '不定期') + '</span>'
+    + (t.isActive ? '' : '<span class="tag">已停用</span>') + '</div>'
+    + '<div class="item-meta"><span>上次 ' + escapeHtml(t.lastDoneDate || '尚無紀錄') + '</span>'
+    + (t.isActive && t.nextDueDate ? '<span>下次 ' + escapeHtml(t.nextDueDate) + '</span>' : '') + '</div>'
+    + (t.isActive ? renderMilestoneProgress(t) : '')
+    + '</div><div class="item-actions">'
+    + (t.isActive ? '<button type="button" class="btn-ghost-icon" data-action="checkin" data-id="' + id + '" aria-label="打卡：' + name + '"><i class="fa-regular fa-calendar-plus" aria-hidden="true"></i></button>' : '')
+    + '<button type="button" class="btn-ghost-icon" data-action="edit-task" data-id="' + id + '" aria-label="編輯：' + name + '"><i class="fa-solid fa-pen" aria-hidden="true"></i></button>'
+    + '</div></li>';
+}
+
+/* ================= 彈窗 ================= */
 
 function openModal(title, bodyHtml) {
-  document.getElementById('modalTitle').textContent = title;
-  document.getElementById('modalBody').innerHTML = bodyHtml;
-  document.getElementById('modalBackdrop').classList.remove('hidden');
+  const backdrop = byId('modalBackdrop');
+  if (!backdrop.classList.contains('is-open')) modalReturnFocus = document.activeElement;
+  byId('modalTitle').textContent = title;
+  byId('modalBody').innerHTML = bodyHtml;
+  byId('modalBody').querySelectorAll('[data-modal-close]').forEach(function (b) {
+    b.addEventListener('click', closeModal);
+  });
+  backdrop.classList.add('is-open');
+  backdrop.querySelector('.modal-sheet').scrollTop = 0;
+  document.body.classList.add('modal-open');
+  byId('appShell').inert = true;
+  byId('modalCloseBtn').focus({ preventScroll: true });
 }
 
 function closeModal() {
-  document.getElementById('modalBackdrop').classList.add('hidden');
-  document.getElementById('modalBody').innerHTML = '';
+  byId('modalBackdrop').classList.remove('is-open');
+  document.body.classList.remove('modal-open');
+  byId('appShell').inert = false;
+  if (modalReturnFocus && modalReturnFocus.isConnected) modalReturnFocus.focus({ preventScroll: true });
+  modalReturnFocus = null;
 }
 
-function openConfirmModal(title, message, onConfirm) {
-  openModal(title, '<div class="stack-form">'
-    + '<p style="margin:0;color:var(--text-secondary);">' + escapeHtml(message) + '</p>'
-    + '<div style="display:flex;gap:8px;justify-content:flex-end;">'
-    + '  <button type="button" class="btn btn-subtle" id="confirmCancelBtn">取消</button>'
-    + '  <button type="button" class="btn btn-coral" id="confirmOkBtn">確認</button>'
-    + '</div></div>');
+/**
+ * 開啟表單彈窗；送出成功後關閉、提示並同步
+ */
+function openFormModal(options) {
+  openModal(options.title, '<form id="modalForm" class="stack-form">' + options.fields
+    + '<div class="modal-actions"><button type="button" class="btn" data-modal-close>取消</button>'
+    + '<button id="modalSubmitBtn" type="submit" class="btn ' + (options.danger ? 'btn-outline-danger' : 'btn-primary') + '">' + options.submitLabel + '</button></div></form>');
+  const form = byId('modalForm');
+  form.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    const payload = options.getPayload();
+    if (!payload) return;
+    const res = await runWrite(byId('modalSubmitBtn'), options.action, payload, '操作失敗');
+    if (!res) return;
+    // 等待期間使用者可能已關閉或改開其他彈窗
+    if (form.isConnected) closeModal();
+    showToast(options.successMessage, 'success');
+    if (options.onSuccess) options.onSuccess(res);
+    await refreshInBackground();
+  });
+}
 
-  document.getElementById('confirmCancelBtn').addEventListener('click', closeModal);
-  document.getElementById('confirmOkBtn').addEventListener('click', async function () {
-    try {
-      await onConfirm(this);
-    } catch (err) {
-      showToast(err.message || '操作失敗');
+function fieldHtml(id, label, control) {
+  return '<div><label class="form-label" for="' + id + '">' + label + '</label>' + control + '</div>';
+}
+
+function dateInputHtml(id, value, isRequired) {
+  return '<input id="' + id + '" type="date" class="form-input" max="' + escapeHtml(AppState.initData.stats.today) + '" value="' + escapeHtml(value) + '"' + (isRequired ? ' required' : '') + ' />';
+}
+
+function numberInputHtml(id, value) {
+  return '<input id="' + id + '" type="number" inputmode="numeric" min="0" step="1" class="form-input" value="' + Number(value || 0) + '" required />';
+}
+
+function openNicknameModal() {
+  openFormModal({
+    title: '修改暱稱',
+    action: 'updateNickname',
+    submitLabel: '儲存',
+    successMessage: '暱稱已更新',
+    fields: '<div><label class="form-label" for="nicknameInput">暱稱</label>'
+      + '<input id="nicknameInput" type="text" class="form-input" autocomplete="off" aria-describedby="nicknameHint" value="' + escapeHtml(AppState.initData.currentUser.displayName) + '" />'
+      + '<div class="field-foot"><span id="nicknameHint">1～12 個字，家人都會看到</span><span id="nicknameCount"></span></div></div>',
+    getPayload: function () {
+      const nickname = byId('nicknameInput').value.trim();
+      const length = Array.from(nickname).length;
+      if (length < 1 || length > NICKNAME_MAX_LENGTH) {
+        showToast('暱稱須為 1～12 個字', 'warn');
+        return null;
+      }
+      return { nickname: nickname };
+    },
+    onSuccess: function (res) {
+      const me = AppState.initData.currentUser;
+      me.displayName = res.displayName;
+      const member = getUserMap()[me.userId];
+      if (member) member.displayName = res.displayName;
+      renderAll();
     }
   });
+  const input = byId('nicknameInput');
+  const updateCount = function () {
+    byId('nicknameCount').textContent = Array.from(input.value.trim()).length + ' / ' + NICKNAME_MAX_LENGTH;
+  };
+  input.addEventListener('input', updateCount);
+  updateCount();
 }
 
 function openCheckinModal(taskId) {
   const task = getTaskMap()[taskId];
   if (!task) return;
-  const today = AppState.initData.stats.today;
-  openModal('打卡：' + task.name, '<form id="checkinForm" class="stack-form">'
-    + (task.description ? '<div class="card" style="background:var(--bg-subtle);box-shadow:none;"><div class="card-meta" style="margin:0;"><strong>項目說明：</strong>' + escapeHtml(task.description) + '</div></div>' : '')
-    + '<div><label class="form-label" for="ciDate">完成日期（不可晚於今日）</label>'
-    + '<input id="ciDate" type="date" class="form-input" max="' + today + '" value="' + today + '" required /></div>'
-    + '<div><label class="form-label" for="ciNote">備註（選填）</label>'
-    + '<textarea id="ciNote" class="form-textarea" placeholder="例如：已更換濾心型號 / 順便擦拭外殼"></textarea></div>'
-    + '<button id="ciSubmitBtn" type="submit" class="btn btn-primary btn-block">送出打卡</button>'
-    + '</form>');
-
-  document.getElementById('checkinForm').addEventListener('submit', async function (e) {
-    e.preventDefault();
-    const btn = document.getElementById('ciSubmitBtn');
-    await withButtonLock(btn, async function () {
-      try {
-        await callGasApi('createCheckin', {
-          taskId: taskId,
-          completedDate: document.getElementById('ciDate').value,
-          note: document.getElementById('ciNote').value.trim()
-        });
-        closeModal();
-        showToast('打卡完成！將於 12 小時後自動歸戶');
-        await refreshInBackground();
-      } catch (err) {
-        showToast(err.message || '打卡失敗');
-      }
-    });
+  openFormModal({
+    title: task.name,
+    action: 'createCheckin',
+    submitLabel: '送出打卡',
+    successMessage: '打卡完成，12 小時內可編輯',
+    fields: (task.description ? '<div class="inset-box"><div><span class="hint">項目說明</span><p>' + escapeHtml(task.description) + '</p></div></div>' : '')
+      + fieldHtml('checkinDate', '完成日期', dateInputHtml('checkinDate', AppState.initData.stats.today, true))
+      + fieldHtml('checkinNote', '備註（選填）', '<textarea id="checkinNote" class="form-input" placeholder="例如：已更換濾心型號"></textarea>'),
+    getPayload: function () {
+      return { taskId: taskId, completedDate: byId('checkinDate').value, note: byId('checkinNote').value.trim() };
+    },
+    onSuccess: function () { AppState.selectedTaskIds.delete(taskId); }
   });
+}
+
+function findLog(logId) {
+  return AppState.initData.recentLogs.find(function (l) { return l.logId === logId; });
 }
 
 function openEditLogModal(logId) {
-  const log = (AppState.initData.recentLogs || []).find(function (l) { return l.logId === logId; });
+  const log = findLog(logId);
   if (!log) return;
-  const today = AppState.initData.stats.today;
-  openModal('編輯打卡紀錄', '<form id="editLogForm" class="stack-form">'
-    + '<div><label class="form-label" for="elDate">完成日期</label>'
-    + '<input id="elDate" type="date" class="form-input" max="' + today + '" value="' + escapeHtml(log.completedDate) + '" required /></div>'
-    + '<div><label class="form-label" for="elNote">備註</label>'
-    + '<textarea id="elNote" class="form-textarea">' + escapeHtml(log.note) + '</textarea></div>'
-    + '<button id="elSubmitBtn" type="submit" class="btn btn-primary btn-block">儲存修改</button>'
-    + '</form>');
-
-  document.getElementById('editLogForm').addEventListener('submit', async function (e) {
-    e.preventDefault();
-    const btn = document.getElementById('elSubmitBtn');
-    await withButtonLock(btn, async function () {
-      try {
-        await callGasApi('updateCheckin', {
-          logId: logId,
-          completedDate: document.getElementById('elDate').value,
-          note: document.getElementById('elNote').value.trim()
-        });
-        closeModal();
-        showToast('已更新打卡紀錄');
-        await refreshInBackground();
-      } catch (err) {
-        showToast(err.message || '更新失敗');
-      }
-    });
+  openFormModal({
+    title: '編輯打卡紀錄',
+    action: 'updateCheckin',
+    submitLabel: '儲存',
+    successMessage: '打卡紀錄已更新',
+    fields: fieldHtml('logDate', '完成日期', dateInputHtml('logDate', log.completedDate, true))
+      + fieldHtml('logNote', '備註（選填）', '<textarea id="logNote" class="form-input">' + escapeHtml(log.note) + '</textarea>'),
+    getPayload: function () {
+      return { logId: logId, completedDate: byId('logDate').value, note: byId('logNote').value.trim() };
+    }
   });
 }
 
-function openRejectLogModal(logId) {
-  openModal('標記不可歸戶', '<form id="rejectLogForm" class="stack-form">'
-    + '<div><label class="form-label" for="rlReason">原因（選填）</label>'
-    + '<input id="rlReason" type="text" class="form-input" placeholder="例如：誤按或尚未完成" /></div>'
-    + '<button id="rlSubmitBtn" type="submit" class="btn btn-coral btn-block">確認標記不可歸戶</button>'
-    + '</form>');
-
-  document.getElementById('rejectLogForm').addEventListener('submit', async function (e) {
-    e.preventDefault();
-    const btn = document.getElementById('rlSubmitBtn');
-    await withButtonLock(btn, async function () {
-      try {
-        await callGasApi('rejectCheckin', {
-          logId: logId,
-          rejectReason: document.getElementById('rlReason').value.trim()
-        });
-        closeModal();
-        showToast('已標記為不可歸戶');
-        await refreshInBackground();
-      } catch (err) {
-        showToast(err.message || '操作失敗');
-      }
-    });
+function openDeleteLogModal(logId) {
+  const log = findLog(logId);
+  if (!log) return;
+  const task = getTaskMap()[log.taskId];
+  openFormModal({
+    title: '刪除打卡紀錄',
+    action: 'deleteCheckin',
+    submitLabel: '刪除',
+    danger: true,
+    successMessage: '打卡紀錄已刪除',
+    fields: '<p class="modal-text">確定要刪除「' + escapeHtml(task ? task.name : '此項目') + '」的打卡紀錄嗎？刪除後會重新計算到期日，且無法復原。</p>',
+    getPayload: function () { return { logId: logId }; }
   });
+}
+
+function openSkipPointsModal(logId) {
+  openFormModal({
+    title: '設為不計點',
+    action: 'setCheckinSkipPoints',
+    submitLabel: '設為不計點',
+    successMessage: '已設為不計點',
+    fields: '<p class="modal-text">這筆打卡不會發放單次點數，但仍計入到期日與累積次數。成員不會看到任何提示。</p>'
+      + fieldHtml('skipNote', '內部備註（選填，僅管理員可見）', '<input id="skipNote" type="text" class="form-input" autocomplete="off" />'),
+    getPayload: function () { return { logId: logId, skipPoints: true, note: byId('skipNote').value.trim() }; }
+  });
+}
+
+async function restorePoints(button, logId) {
+  const res = await runWrite(button, 'setCheckinSkipPoints', { logId: logId, skipPoints: false }, '復原失敗');
+  if (!res) return;
+  showToast('已恢復計點', 'success');
+  await refreshInBackground();
 }
 
 function openTaskModal(taskId) {
   const isEdit = Boolean(taskId);
-  const task = isEdit ? getTaskMap()[taskId] : {
-    category: 'cleaning',
-    name: '',
-    description: '',
-    intervalDays: 7,
-    initialLastDoneDate: '',
-    points: 0,
-    milestoneCount: 0,
-    milestoneBonus: 0,
-    isActive: true
+  const task = isEdit ? getTaskMap()[taskId] : { category: 'cleaning', name: '', description: '', intervalDays: 7, initialLastDoneDate: '' };
+  if (!task) return;
+  const isAdmin = isAdminUser();
+  const optionHtml = function (value, label) {
+    return '<option value="' + value + '"' + (task.category === value ? ' selected' : '') + '>' + label + '</option>';
   };
-  const isAdmin = AppState.initData.currentUser.role === 'admin';
-  const today = AppState.initData.stats.today;
-  const readonlyAttr = isAdmin ? '' : 'disabled';
 
-  openModal(isEdit ? '編輯項目' : '新增項目', '<form id="taskForm" class="stack-form">'
-    + '<div><label class="form-label" for="tfCategory">分類</label>'
-    + '<select id="tfCategory" class="form-select">'
-    + '  <option value="cleaning"' + (task.category === 'cleaning' ? ' selected' : '') + '>日常打掃</option>'
-    + '  <option value="maintenance"' + (task.category === 'maintenance' ? ' selected' : '') + '>物品清洗 / 更換</option>'
-    + '</select></div>'
-    + '<div><label class="form-label" for="tfName">項目名稱</label>'
-    + '<input id="tfName" type="text" class="form-input" value="' + escapeHtml(task.name) + '" required /></div>'
-    + '<div><label class="form-label" for="tfDesc">內容說明 / 耗材型號</label>'
-    + '<textarea id="tfDesc" class="form-textarea">' + escapeHtml(task.description) + '</textarea></div>'
-    + '<div><label class="form-label" for="tfInterval">重複週期天數（0 表示不定期／純紀錄）</label>'
-    + '<input id="tfInterval" type="number" min="0" class="form-input" value="' + Number(task.intervalDays || 0) + '" required /></div>'
-    + '<div><label class="form-label" for="tfInitDate">上次完成日（選填）</label>'
-    + '<input id="tfInitDate" type="date" class="form-input" max="' + today + '" value="' + escapeHtml(task.initialLastDoneDate || '') + '" /></div>'
-    + '<div class="admin-box">'
-    + '  <div style="font-size:13px;font-weight:700;color:var(--apricot-text);"><i class="fa-solid fa-shield-halved"></i> 點數與次數獎勵設定' + (isAdmin ? '（管理員可編輯）' : '（僅管理員可修改）') + '</div>'
-    + '  <div><label class="form-label" for="tfPoints">單次完成點數</label>'
-    + '  <input id="tfPoints" type="number" min="0" class="form-input" value="' + Number(task.points || 0) + '" ' + readonlyAttr + ' /></div>'
-    + '  <div><label class="form-label" for="tfMCount">每滿幾次發放獎勵（0 表關閉）</label>'
-    + '  <input id="tfMCount" type="number" min="0" class="form-input" value="' + Number(task.milestoneCount || 0) + '" ' + readonlyAttr + ' /></div>'
-    + '  <div><label class="form-label" for="tfMBonus">達標獎勵點數</label>'
-    + '  <input id="tfMBonus" type="number" min="0" class="form-input" value="' + Number(task.milestoneBonus || 0) + '" ' + readonlyAttr + ' /></div>'
-    + '</div>'
-    + '<button id="tfSubmitBtn" type="submit" class="btn btn-primary btn-block">' + (isEdit ? '儲存變更' : '新增項目') + '</button>'
-    + (isEdit && task.isActive ? '<button id="tfDeactivateBtn" type="button" class="btn btn-coral-outline btn-block">停用此項目</button>' : '')
-    + '</form>');
-
-  document.getElementById('taskForm').addEventListener('submit', async function (e) {
-    e.preventDefault();
-    const btn = document.getElementById('tfSubmitBtn');
-    await withButtonLock(btn, async function () {
+  openFormModal({
+    title: isEdit ? '編輯項目' : '新增項目',
+    action: isEdit ? 'updateTask' : 'createTask',
+    submitLabel: isEdit ? '儲存' : '新增項目',
+    successMessage: isEdit ? '項目已更新' : '項目已新增',
+    fields: fieldHtml('taskCategory', '分類', '<select id="taskCategory" class="form-input">' + optionHtml('cleaning', '打掃類') + optionHtml('maintenance', '物品更換類') + '</select>')
+      + fieldHtml('taskName', '名稱', '<input id="taskName" type="text" class="form-input" autocomplete="off" value="' + escapeHtml(task.name) + '" required />')
+      + fieldHtml('taskDesc', '內容說明（選填）', '<textarea id="taskDesc" class="form-input" placeholder="執行標準或耗材型號">' + escapeHtml(task.description) + '</textarea>')
+      + fieldHtml('taskInterval', '重複天數（0 表示不定期）', numberInputHtml('taskInterval', task.intervalDays))
+      + fieldHtml('taskInitDate', '初始上次完成日（選填）', dateInputHtml('taskInitDate', task.initialLastDoneDate, false))
+      + (isAdmin ? '<div class="inset-box"><span class="card-title"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> 點數與獎勵（僅管理員可見）</span>'
+        + fieldHtml('taskPoints', '完成單次補助點數', numberInputHtml('taskPoints', task.points))
+        + fieldHtml('taskMilestoneCount', '每累積幾次觸發獎勵（0 表示關閉）', numberInputHtml('taskMilestoneCount', task.milestoneCount))
+        + fieldHtml('taskMilestoneBonus', '獎勵點數', numberInputHtml('taskMilestoneBonus', task.milestoneBonus)) + '</div>' : '')
+      + (isEdit && task.isActive ? '<button id="deactivateTaskBtn" type="button" class="btn btn-outline-danger btn-block">停用此項目</button>' : ''),
+    getPayload: function () {
+      const name = byId('taskName').value.trim();
+      if (!name) {
+        showToast('請輸入項目名稱', 'warn');
+        return null;
+      }
+      const readNumber = function (id) { return parseInt(byId(id).value, 10) || 0; };
       const payload = {
-        taskId: taskId || undefined,
-        category: document.getElementById('tfCategory').value,
-        name: document.getElementById('tfName').value.trim(),
-        description: document.getElementById('tfDesc').value.trim(),
-        intervalDays: parseInt(document.getElementById('tfInterval').value, 10) || 0,
-        initialLastDoneDate: document.getElementById('tfInitDate').value
+        category: byId('taskCategory').value,
+        name: name,
+        description: byId('taskDesc').value.trim(),
+        intervalDays: readNumber('taskInterval'),
+        initialLastDoneDate: byId('taskInitDate').value
       };
+      if (isEdit) payload.taskId = taskId;
       if (isAdmin) {
-        payload.points = parseInt(document.getElementById('tfPoints').value, 10) || 0;
-        payload.milestoneCount = parseInt(document.getElementById('tfMCount').value, 10) || 0;
-        payload.milestoneBonus = parseInt(document.getElementById('tfMBonus').value, 10) || 0;
+        payload.points = readNumber('taskPoints');
+        payload.milestoneCount = readNumber('taskMilestoneCount');
+        payload.milestoneBonus = readNumber('taskMilestoneBonus');
       }
-      try {
-        await callGasApi(isEdit ? 'updateTask' : 'createTask', payload);
-        closeModal();
-        showToast(isEdit ? '項目已更新' : '項目已新增');
-        await refreshInBackground();
-      } catch (err) {
-        showToast(err.message || '儲存失敗');
-      }
-    });
+      return payload;
+    }
   });
 
-  if (isEdit && task.isActive) {
-    document.getElementById('tfDeactivateBtn').addEventListener('click', function () {
-      openConfirmModal('停用項目', '確定要停用「' + task.name + '」嗎？歷史打卡與獎勵紀錄仍會保留。', async function (confirmBtn) {
-        await withButtonLock(confirmBtn, async function () {
-          await callGasApi('deactivateTask', { taskId: taskId });
-          closeModal();
-          showToast('項目已停用');
-          await refreshInBackground();
-        });
+  const deactivateBtn = byId('deactivateTaskBtn');
+  if (deactivateBtn) {
+    deactivateBtn.addEventListener('click', function () {
+      openFormModal({
+        title: '停用項目',
+        action: 'deactivateTask',
+        submitLabel: '停用',
+        danger: true,
+        successMessage: '項目已停用',
+        fields: '<p class="modal-text">確定要停用「' + escapeHtml(task.name) + '」嗎？停用後不再出現於待辦，過去的打卡與獎勵紀錄仍會保留。</p>',
+        getPayload: function () { return { taskId: taskId }; }
       });
     });
   }

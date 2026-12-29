@@ -2,212 +2,180 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#F7F6F2" />
   <title>家事與物品更換紀錄</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer" />
-  <link rel="stylesheet" href="css/style.css?v=20261228" />
+  <link rel="stylesheet" href="css/tokens.css?v=20261229" />
+  <link rel="stylesheet" href="css/style.css?v=20261229" />
   <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
 </head>
 <body>
-  <!-- 初始全螢幕驗證與載入畫面（身分驗證通過才進入） -->
-  <div id="loadingOverlay" class="loading-overlay">
-    <div class="loading-card">
-      <div class="spinner-ring"></div>
-      <p id="loadingText" class="loading-text">正在驗證身分與載入資料...</p>
-    </div>
+  <!-- 身分驗證通過前的載入畫面 -->
+  <div id="loadingOverlay" class="gate is-spinning" role="status">
+    <i id="loadingIcon" class="fa-solid fa-circle-notch" aria-hidden="true"></i>
+    <p id="loadingText" class="modal-text">正在驗證身分與載入資料...</p>
   </div>
 
-  <!-- 頂部非阻斷式 Toast 通知 -->
-  <div id="toastBox" class="toast-box" role="status" aria-live="polite"></div>
+  <div id="toastContainer" class="toast-container" role="status" aria-live="polite"></div>
 
-  <!-- 家庭通關碼門禁畫面 -->
-  <section id="passcodeView" class="passcode-view hidden">
-    <div class="passcode-card">
-      <div class="passcode-icon">
-        <i class="fa-solid fa-house-lock"></i>
+  <!-- 家庭通關碼門禁 -->
+  <section id="passcodeView" class="gate hidden">
+    <div class="card gate-card">
+      <div class="card-head">
+        <h1 class="card-title"><i class="fa-solid fa-key" aria-hidden="true"></i> 加入家庭空間</h1>
       </div>
-      <h1 class="passcode-title">加入家庭空間</h1>
-      <p class="passcode-desc">請輸入家庭通關碼以完成首次成員驗證。</p>
       <form id="passcodeForm" class="stack-form">
-        <label class="form-label" for="passcodeInput">家庭通關碼</label>
-        <input id="passcodeInput" type="password" class="form-input" placeholder="請輸入通關碼" autocomplete="off" required />
-        <button id="passcodeSubmitBtn" type="submit" class="btn btn-primary btn-block">
-          <i class="fa-solid fa-key"></i> 驗證並進入
-        </button>
+        <p class="modal-text">第一次使用，請輸入家庭通關碼。</p>
+        <div>
+          <label class="form-label" for="passcodeInput">家庭通關碼</label>
+          <input id="passcodeInput" type="password" class="form-input" autocomplete="off" required />
+        </div>
+        <button id="passcodeSubmitBtn" type="submit" class="btn btn-primary btn-block">驗證並進入</button>
       </form>
     </div>
   </section>
 
-  <!-- 主應用程式容器 -->
   <div id="appShell" class="app-shell hidden">
-    <!-- 頂部標題與右上同步狀態膠囊 -->
     <header class="app-header">
-      <div class="header-left">
-        <span class="app-brand-icon"><i class="fa-solid fa-sparkles"></i></span>
-        <div>
-          <h1 class="app-title">家事與更換紀錄</h1>
-          <p id="headerUserText" class="app-subtitle"></p>
-        </div>
+      <div>
+        <span id="headerKicker" class="header-kicker">TO-DO</span>
+        <h1 id="headerTitle" class="header-title">待辦</h1>
       </div>
-      <div class="header-right">
-        <div id="syncPill" class="sync-pill hidden" aria-live="polite">
-          <i class="fa-solid fa-rotate fa-spin"></i>
-          <span id="syncPillText">同步中...</span>
-        </div>
-        <button id="manualRefreshBtn" type="button" class="icon-btn" title="手動同步最新資料" aria-label="手動同步">
-          <i class="fa-solid fa-arrows-rotate"></i>
-        </button>
+      <div class="header-actions">
+        <span id="syncStatus" class="sr-only" aria-live="polite"></span>
+        <button id="manualRefreshBtn" type="button" class="icon-btn" aria-label="重新整理"><i class="fa-solid fa-rotate" aria-hidden="true"></i></button>
+        <button id="userPill" type="button" class="user-pill" aria-label="修改暱稱"><span id="userPillName" class="user-pill-name"></span></button>
       </div>
     </header>
 
     <main class="app-main">
       <!-- 頁籤 1：待辦 -->
-      <section id="tab-todo" class="tab-panel active">
-        <div id="rewardNoticeBanner" class="reward-banner hidden">
-          <div class="reward-banner-text">
-            <i class="fa-solid fa-gift"></i>
-            <span id="rewardBannerMsg"></span>
+      <section id="tab-todo" class="tab-panel active" aria-label="待辦">
+        <div id="rewardNoticeBanner" class="card card-row hidden">
+          <span class="card-title"><i class="fa-solid fa-gift" aria-hidden="true"></i><span id="rewardBannerMsg"></span></span>
+          <button id="jumpToRewardsBtn" type="button" class="btn btn-sm">前往領取</button>
+        </div>
+
+        <div class="toolbar">
+          <div class="chip-row" id="todoCategoryFilter" role="group" aria-label="分類篩選">
+            <button type="button" class="chip" data-value="all" aria-pressed="true">全部</button>
+            <button type="button" class="chip" data-value="cleaning" aria-pressed="false">打掃類</button>
+            <button type="button" class="chip" data-value="maintenance" aria-pressed="false">物品更換類</button>
           </div>
-          <button id="jumpToRewardsBtn" type="button" class="btn btn-apricot btn-sm">前往領取</button>
+          <button id="toggleAllSectionsBtn" type="button" class="text-btn">全部展開</button>
         </div>
 
-        <div class="filter-pills" id="todoCategoryFilter">
-          <button type="button" class="pill-btn active" data-cat="all">全部</button>
-          <button type="button" class="pill-btn" data-cat="cleaning"><i class="fa-solid fa-broom"></i> 打掃類</button>
-          <button type="button" class="pill-btn" data-cat="maintenance"><i class="fa-solid fa-arrows-rotate"></i> 物品更換</button>
-        </div>
-
-        <div id="todoListContainer" class="todo-sections"></div>
-
-        <div class="section-block">
-          <div class="section-header">
-            <h2 class="section-title"><i class="fa-solid fa-clock"></i> 12 小時內待歸戶動態</h2>
-            <span id="pendingLogsCountBadge" class="count-badge">0</span>
-          </div>
-          <div id="pendingLogsContainer" class="card-list"></div>
-        </div>
+        <div id="todoSections" class="tab-panel active"></div>
       </section>
 
-      <!-- 頁籤 2：項目庫 -->
-      <section id="tab-library" class="tab-panel">
-        <div class="library-toolbar">
-          <div class="search-box">
-            <i class="fa-solid fa-magnifying-glass"></i>
-            <input id="librarySearchInput" type="search" placeholder="搜尋項目名稱、#編號或備註..." />
-          </div>
-          <div class="toolbar-row">
-            <div class="filter-pills" id="libraryCategoryFilter">
-              <button type="button" class="pill-btn active" data-cat="all">全部</button>
-              <button type="button" class="pill-btn" data-cat="cleaning">打掃</button>
-              <button type="button" class="pill-btn" data-cat="maintenance">更換</button>
-            </div>
-            <label class="toggle-label">
-              <input id="showInactiveToggle" type="checkbox" />
-              <span>顯示已停用</span>
-            </label>
-          </div>
-        </div>
-
-        <div id="libraryListContainer" class="card-list"></div>
-
-        <button id="fabAddTaskBtn" type="button" class="fab-btn" aria-label="新增項目">
-          <i class="fa-solid fa-plus"></i>
-        </button>
-      </section>
-
-      <!-- 頁籤 3：點數與紀錄 -->
-      <section id="tab-points" class="tab-panel">
-        <div class="points-hero-card">
-          <div class="points-hero-top">
+      <!-- 頁籤 2：點數與紀錄 -->
+      <section id="tab-points" class="tab-panel" aria-label="點數與紀錄">
+        <div class="card">
+          <div class="stat-grid">
             <div>
-              <span class="points-label">可用點數餘額</span>
-              <div id="myBalanceValue" class="points-big-num">0</div>
+              <div class="stat-label">可用餘額</div>
+              <div class="stat-value"><span id="myBalanceValue">0</span> <span class="stat-unit">點</span></div>
             </div>
-            <button id="redeemMimiBtn" type="button" class="btn btn-apricot-outline btn-sm">
-              <i class="fa-solid fa-coins"></i> 迷米幣兌換（敬請期待）
-            </button>
-          </div>
-          <div class="points-sub-stats">
-            <div class="sub-stat-item">
-              <span class="sub-stat-label">待歸戶點數</span>
-              <strong id="myPendingPointsValue" class="sub-stat-num">0</strong>
-            </div>
-            <div class="sub-stat-item">
-              <span class="sub-stat-label">本月已獲得</span>
-              <strong id="myMonthEarnedValue" class="sub-stat-num">0</strong>
+            <div>
+              <div class="stat-label">本月已獲得</div>
+              <div class="stat-value"><span id="myMonthEarnedValue">0</span> <span class="stat-unit">點</span></div>
             </div>
           </div>
-          <button id="toggleFamilyBoardBtn" type="button" class="family-board-toggle">
-            <span><i class="fa-solid fa-users"></i> 家庭成員點數小榜</span>
-            <i id="familyBoardArrow" class="fa-solid fa-chevron-down"></i>
-          </button>
-          <div id="familyBoardContainer" class="family-board hidden"></div>
-        </div>
-
-        <!-- 次數獎勵專區 -->
-        <div class="section-block">
-          <div class="section-header">
-            <h2 class="section-title"><i class="fa-solid fa-gift"></i> 累積次數獎勵</h2>
-            <button id="claimAllRewardsBtn" type="button" class="btn btn-apricot btn-sm hidden">全部領取</button>
+          <button type="button" class="btn btn-block" disabled><i class="fa-solid fa-coins" aria-hidden="true"></i> 迷米幣兌換（敬請期待）</button>
+          <div class="family-block">
+            <h2 class="card-heading">
+              <button type="button" class="card-head" data-collapse="family" aria-expanded="false" aria-controls="collapse-family">
+                <span class="card-title"><i class="fa-regular fa-user" aria-hidden="true"></i> 家庭成員概覽</span>
+                <i class="fa-solid fa-chevron-down chevron" aria-hidden="true"></i>
+              </button>
+            </h2>
+            <div id="collapse-family" class="collapse"><div><ul id="familyList" class="item-list"></ul></div></div>
           </div>
-          <div id="unclaimedRewardsContainer" class="card-list"></div>
-          <div id="milestoneProgressContainer" class="card-list"></div>
         </div>
 
-        <!-- 雙子分頁：點數明細 / 打卡歷史 -->
-        <div class="sub-tabs">
-          <button type="button" class="sub-tab-btn active" data-subtab="ledger">點數明細</button>
-          <button type="button" class="sub-tab-btn" data-subtab="history">打卡歷史</button>
-        </div>
-
-        <div id="subtab-ledger" class="subtab-panel active">
-          <div class="filter-pills" id="ledgerFilterPills">
-            <button type="button" class="pill-btn active" data-filter="ALL">全部</button>
-            <button type="button" class="pill-btn" data-filter="EARN">取得</button>
-            <button type="button" class="pill-btn" data-filter="SPEND">使用</button>
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title"><i class="fa-solid fa-gift" aria-hidden="true"></i> 累積次數獎勵</h2>
+            <button id="claimAllRewardsBtn" type="button" class="btn btn-sm btn-primary hidden">全部領取</button>
           </div>
-          <div id="ledgerListContainer" class="card-list"></div>
+          <div id="rewardsContainer"></div>
         </div>
 
-        <div id="subtab-history" class="subtab-panel">
-          <div id="historyListContainer" class="card-list"></div>
+        <div class="card">
+          <div class="segmented" id="recordViewSwitch" role="group" aria-label="紀錄檢視">
+            <button type="button" class="seg-btn active" data-view="ledger" aria-pressed="true">點數明細</button>
+            <button type="button" class="seg-btn" data-view="history" aria-pressed="false">打卡歷史</button>
+          </div>
+          <div id="view-ledger" class="view-stack">
+            <div class="chip-row" id="ledgerFilter" role="group" aria-label="明細篩選">
+              <button type="button" class="chip" data-value="ALL" aria-pressed="true">全部</button>
+              <button type="button" class="chip" data-value="EARN" aria-pressed="false">已獲得</button>
+              <button type="button" class="chip" data-value="SPEND" aria-pressed="false">已使用</button>
+            </div>
+            <div id="ledgerContainer"></div>
+            <button id="ledgerMoreBtn" type="button" class="btn btn-block hidden">載入更多</button>
+          </div>
+          <div id="view-history" class="view-stack hidden"></div>
         </div>
+      </section>
+
+      <!-- 頁籤 3：項目庫 -->
+      <section id="tab-library" class="tab-panel" aria-label="項目庫">
+        <div class="card card-row">
+          <div class="item-main">
+            <span class="hint">我的暱稱</span>
+            <span id="libraryNickname" class="item-title"></span>
+          </div>
+          <button id="editNicknameBtn" type="button" class="btn">修改暱稱</button>
+        </div>
+
+        <input id="librarySearchInput" type="search" class="form-input" placeholder="搜尋名稱、編號或說明" aria-label="搜尋項目" />
+        <div class="chip-row" id="libraryCategoryFilter" role="group" aria-label="分類篩選">
+          <button type="button" class="chip" data-value="all" aria-pressed="true">全部</button>
+          <button type="button" class="chip" data-value="cleaning" aria-pressed="false">打掃類</button>
+          <button type="button" class="chip" data-value="maintenance" aria-pressed="false">物品更換類</button>
+        </div>
+        <label class="toggle-label"><input id="showInactiveToggle" type="checkbox" /> 顯示已停用項目</label>
+
+        <div id="librarySections" class="tab-panel active"></div>
       </section>
     </main>
 
-    <!-- 底部 3 頁籤導覽列 -->
-    <nav class="bottom-nav" aria-label="主導覽列">
-      <button type="button" class="nav-btn active" data-tab="todo">
-        <i class="fa-solid fa-list-check"></i>
-        <span>待辦</span>
-      </button>
-      <button type="button" class="nav-btn" data-tab="library">
-        <i class="fa-solid fa-boxes-stacked"></i>
-        <span>項目庫</span>
-      </button>
-      <button type="button" class="nav-btn" data-tab="points">
-        <i class="fa-solid fa-coins"></i>
-        <span>點數與紀錄</span>
-      </button>
+    <!-- 懸浮操作列 -->
+    <div id="todoActionBar" class="action-bar hidden">
+      <span class="action-bar-text" aria-live="polite">已選 <strong id="selectedCount">0</strong> 項</span>
+      <button id="batchCheckinBtn" type="button" class="btn btn-primary">確認今日打卡</button>
+    </div>
+    <div id="libraryActionBar" class="action-bar hidden">
+      <span class="action-bar-text">啟用中 <strong id="activeTaskCount">0</strong> 項</span>
+      <button id="addTaskBtn" type="button" class="btn btn-primary"><i class="fa-solid fa-plus" aria-hidden="true"></i> 新增項目</button>
+    </div>
+
+    <nav class="bottom-nav" aria-label="主要導覽">
+      <button type="button" class="nav-item active" data-tab="todo" aria-current="page"><i class="fa-regular fa-square-check" aria-hidden="true"></i><span>待辦</span></button>
+      <button type="button" class="nav-item" data-tab="points"><i class="fa-regular fa-chart-bar" aria-hidden="true"></i><span>點數與紀錄</span></button>
+      <button type="button" class="nav-item" data-tab="library"><i class="fa-solid fa-sliders" aria-hidden="true"></i><span>項目庫</span></button>
     </nav>
   </div>
 
-  <!-- 通用 Modal 彈窗容器 -->
-  <div id="modalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-sheet">
-      <div class="modal-header">
-        <h3 id="modalTitle" class="modal-title"></h3>
-        <button id="modalCloseBtn" type="button" class="icon-btn" aria-label="關閉">
-          <i class="fa-solid fa-xmark"></i>
-        </button>
+  <!-- 共用彈窗 -->
+  <div id="modalBackdrop" class="modal-backdrop">
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-head">
+        <h3 id="modalTitle" class="card-title"></h3>
+        <button id="modalCloseBtn" type="button" class="icon-btn" aria-label="關閉"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
       </div>
       <div id="modalBody" class="modal-body"></div>
     </div>
   </div>
 
   <script src="js/config.js?v=20261228"></script>
-  <script src="js/api.js?v=20261228"></script>
-  <script src="js/state.js?v=20261228"></script>
-  <script src="js/app.js?v=20261228"></script>
+  <script src="js/api.js?v=20261229"></script>
+  <script src="js/state.js?v=20261229"></script>
+  <script src="js/app.js?v=20261229"></script>
 </body>
 </html>

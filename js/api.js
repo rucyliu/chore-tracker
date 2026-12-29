@@ -1,5 +1,5 @@
 /**
- * GAS API 呼叫封裝、右上背景同步指示、Toast 與按鈕防重入鎖
+ * GAS API 呼叫封裝、同步指示、Toast 與按鈕防重入鎖
  */
 
 let activeSilentSyncCount = 0;
@@ -23,34 +23,49 @@ function getLiffAccessTokenSafe() {
   }
 }
 
-function showSyncPill(show, text) {
-  const pill = document.getElementById('syncPill');
-  const label = document.getElementById('syncPillText');
-  if (!pill) return;
-  if (show) {
-    if (label && text) label.textContent = text;
-    pill.classList.remove('hidden');
-  } else {
-    pill.classList.add('hidden');
-  }
+function setSyncing(isSyncing) {
+  const btn = document.getElementById('manualRefreshBtn');
+  if (btn) btn.classList.toggle('is-spinning', isSyncing);
+  const status = document.getElementById('syncStatus');
+  if (status) status.textContent = isSyncing ? '資料同步中' : '';
 }
 
-function showToast(message, durationMs) {
-  const toastEl = document.getElementById('toastBox');
-  if (!toastEl) return;
-  toastEl.textContent = message;
-  toastEl.classList.add('show');
-  clearTimeout(toastEl._hideTimer);
-  toastEl._hideTimer = setTimeout(function () {
-    toastEl.classList.remove('show');
+const TOAST_ICONS = {
+  success: 'fa-solid fa-check',
+  warn: 'fa-solid fa-circle-exclamation',
+  error: 'fa-solid fa-circle-xmark',
+  info: 'fa-solid fa-circle-info'
+};
+
+function showToast(message, type, durationMs) {
+  const container = document.getElementById('toastContainer');
+  if (!container) return;
+  const kind = TOAST_ICONS[type] ? type : 'info';
+  const toast = document.createElement('div');
+  toast.className = 'toast toast-' + kind;
+  const icon = document.createElement('i');
+  icon.className = TOAST_ICONS[kind];
+  icon.setAttribute('aria-hidden', 'true');
+  const text = document.createElement('span');
+  text.textContent = message;
+  toast.append(icon, text);
+  container.appendChild(toast);
+  // 同時最多保留 3 則
+  while (container.children.length > 3) container.firstElementChild.remove();
+  toast.getBoundingClientRect(); // 觸發重排，讓進場動畫生效
+  toast.classList.add('show');
+  setTimeout(function () {
+    toast.classList.remove('show');
+    setTimeout(function () { toast.remove(); }, 250);
   }, durationMs || 3000);
 }
 
 async function withButtonLock(buttonEl, asyncTask) {
   if (!buttonEl || buttonEl.disabled) return;
   const originalHtml = buttonEl.innerHTML;
+  const isIconOnly = buttonEl.matches('.btn-ghost-icon, .icon-btn');
   buttonEl.disabled = true;
-  buttonEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 處理中...';
+  buttonEl.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin" aria-hidden="true"></i>' + (isIconOnly ? '' : ' 處理中...');
   try {
     return await asyncTask();
   } finally {
@@ -62,12 +77,10 @@ async function withButtonLock(buttonEl, asyncTask) {
 async function callGasApi(action, payload, options) {
   const opts = options || {};
   const isSilent = Boolean(opts.silent);
-  const refreshBtn = document.getElementById('manualRefreshBtn');
 
   if (isSilent) {
     activeSilentSyncCount++;
-    showSyncPill(true, '狀態更新同步中...');
-    if (refreshBtn) refreshBtn.querySelector('i').classList.add('fa-spin');
+    setSyncing(true);
   }
 
   try {
@@ -98,10 +111,7 @@ async function callGasApi(action, payload, options) {
   } finally {
     if (isSilent) {
       activeSilentSyncCount = Math.max(0, activeSilentSyncCount - 1);
-      if (activeSilentSyncCount === 0) {
-        showSyncPill(false);
-        if (refreshBtn) refreshBtn.querySelector('i').classList.remove('fa-spin');
-      }
+      if (activeSilentSyncCount === 0) setSyncing(false);
     }
   }
 }

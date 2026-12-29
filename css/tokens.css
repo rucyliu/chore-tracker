@@ -1,0 +1,59 @@
+/* 燕麥灰白設計系統：色彩、形狀與佈局變數（依 UI_DESIGN.md 3.2 節，採 3.3 節對比度微調值） */
+:root {
+  /* 表面 */
+  --bg-page: #F7F6F2;
+  --bg-surface: #FFFFFF;
+  --bg-inset: #FCFCFA;
+  --bg-subtle: #EFECE6;
+  --bg-shimmer: #F5F3EE;
+  /* 框線 */
+  --border-line: #E6E3DC;
+  --border-strong: #D5D0C6;
+  /* 文字 */
+  --text-primary: #2E2D2A;
+  --text-secondary: #736F67;
+  --text-on-subtle: #69655E;
+  --text-muted: #ADA89F;
+  --text-inverse: #FAF9F6;
+  /* 主色 */
+  --accent: #66745F;
+  --accent-soft: #EEF1EC;
+  --accent-strong: #3D4B38;
+  --accent-indicator: #4F5F49;
+  --accent-nav-pill: #E3EAE0;
+  --accent-ring: rgba(102, 116, 95, .18);
+  --nav-idle: #77736B;
+  /* 分類色：底色、淡底、深字（A：打掃類，B：物品更換類） */
+  --category-a: #7A90A4;
+  --category-a-soft: #E9EFF4;
+  --category-a-ink: #4E677D;
+  --category-b: #C49678;
+  --category-b-soft: #F4EAE3;
+  --category-b-ink: #87573A;
+  /* 狀態（ink 為小字用深色，確保對比度達 4.5:1） */
+  --danger: #C27066;
+  --danger-soft: #FBF1EF;
+  --danger-tag: #F5E2DF;
+  --danger-ink: #9A4A42;
+  --danger-line: rgba(194, 112, 102, .4);
+  --caution: #A97B56;
+  --caution-soft: #F4EDE4;
+  --caution-ink: #85592F;
+  /* 遮罩 */
+  --scrim: rgba(46, 45, 42, .36);
+  /* 形狀 */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+  /* 陰影：只給浮在內容之上的元素 */
+  --shadow-xs: 0 1px 4px rgba(46, 45, 42, .08);
+  --shadow-sm: 0 8px 24px rgba(46, 45, 42, .14);
+  --shadow-md: 0 10px 28px rgba(46, 45, 42, .22);
+  --shadow-lg: 0 18px 40px rgba(46, 45, 42, .16);
+  /* 佈局與字體 */
+  --app-max: 480px;
+  --nav-height: 66px;
+  --font-sans: 'Plus Jakarta Sans', 'Noto Sans TC', -apple-system, BlinkMacSystemFont, sans-serif;
+}
