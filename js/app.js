@@ -7,8 +7,19 @@ const TAB_META = {
   points: { kicker: 'POINTS', title: '點數與紀錄' },
   library: { kicker: 'LIBRARY', title: '項目庫' }
 };
-const TODO_SECTION_KEYS = ['overdue', 'today', 'upcoming', 'editable'];
+const CATEGORIES = [
+  { key: 'cleaning', label: '打掃類', shortLabel: '打掃', icon: 'fa-solid fa-broom', cardClass: 'card--cat-a', tagClass: 'tag-cat-a', progressClass: 'progress-seg--a' },
+  { key: 'washing', label: '清洗類', shortLabel: '清洗', icon: 'fa-solid fa-soap', cardClass: 'card--cat-c', tagClass: 'tag-cat-c', progressClass: 'progress-seg--c' },
+  { key: 'maintenance', label: '物品更換類', shortLabel: '更換', icon: 'fa-solid fa-arrows-rotate', cardClass: 'card--cat-b', tagClass: 'tag-cat-b', progressClass: 'progress-seg--b' },
+  { key: 'mimi', label: '米米類', shortLabel: '米米', icon: 'fa-solid fa-dog', showTagIcon: true, cardClass: 'card--cat-d', tagClass: 'tag-cat-d', progressClass: 'progress-seg--d' },
+  { key: 'other', label: '其他', shortLabel: '其他', icon: 'fa-solid fa-box-open', cardClass: 'card--cat-e', tagClass: 'tag-cat-e', progressClass: 'progress-seg--e' }
+];
+const TODO_SECTION_KEYS = ['overdue', 'today', 'upcoming', 'unscheduled', 'editable'];
 const LONG_LIST_LIMIT = 5;
+
+function getCategoryMeta(key) {
+  return CATEGORIES.find(function (c) { return c.key === key; }) || CATEGORIES[CATEGORIES.length - 1];
+}
 
 let runningRefresh = null;
 let refreshQueued = false;
@@ -125,7 +136,10 @@ function bindStaticEvents() {
   byId('userPill').addEventListener('click', openNicknameModal);
   byId('editNicknameBtn').addEventListener('click', openNicknameModal);
   byId('addTaskBtn').addEventListener('click', function () { openTaskModal(null); });
-  byId('jumpToRewardsBtn').addEventListener('click', function () { switchMainTab('points'); });
+  byId('jumpToRewardsBtn').addEventListener('click', function () {
+    setSectionOpen('rewards', true);
+    switchMainTab('points');
+  });
   byId('batchCheckinBtn').addEventListener('click', submitBatchCheckin);
   byId('claimAllRewardsBtn').addEventListener('click', function () {
     claimRewards(this, 'claimAllRewards', {});
@@ -225,6 +239,7 @@ function handleMainClick(e) {
     const id = actionBtn.dataset.id;
     switch (actionBtn.dataset.action) {
       case 'task-detail': openTaskDetailModal(id); break;
+      case 'view-log-note': openLogNoteModal(id); break;
       case 'checkin': openCheckinModal(id); break;
       case 'edit-task': openTaskModal(id); break;
       case 'edit-log': openEditLogModal(id); break;
@@ -311,9 +326,9 @@ function renderEmpty(icon, text) {
 }
 
 function renderCategoryTag(task) {
-  return task.category === 'cleaning'
-    ? '<span class="tag tag-cat-a">打掃</span>'
-    : '<span class="tag tag-cat-b">更換</span>';
+  const cat = getCategoryMeta(task.category);
+  const iconHtml = cat.showTagIcon ? '<i class="' + cat.icon + '" aria-hidden="true"></i> ' : '';
+  return '<span class="tag ' + cat.tagClass + '">' + iconHtml + cat.shortLabel + '</span>';
 }
 
 /**
@@ -323,9 +338,10 @@ function renderMilestoneProgress(task) {
   if (!task.hasMilestone) return '';
   const p = AppState.initData.myProgress[task.taskId] || { cycleCount: 0, pendingCount: 0 };
   const pct = Math.min(100, Math.round((p.cycleCount / task.milestoneCount) * 100));
+  const cat = getCategoryMeta(task.category);
   return '<span class="item-progress">'
     + '<span class="progress" role="progressbar" aria-label="累積次數" aria-valuenow="' + p.cycleCount + '" aria-valuemin="0" aria-valuemax="' + task.milestoneCount + '">'
-    + '<span class="progress-seg ' + (task.category === 'cleaning' ? 'progress-seg--a' : 'progress-seg--b') + '" style="width:' + pct + '%"></span></span>'
+    + '<span class="progress-seg ' + cat.progressClass + '" style="width:' + pct + '%"></span></span>'
     + '<span>' + p.cycleCount + ' / ' + task.milestoneCount + ' 次</span><i class="fa-solid fa-gift" aria-hidden="true"></i>'
     + (p.pendingCount > 0 ? '<span>另有 ' + p.pendingCount + ' 筆確認中</span>' : '')
     + '</span>';
@@ -343,6 +359,9 @@ function renderLogItem(log, taskMap, userMap) {
   const id = escapeHtml(log.logId);
 
   let status = editable ? '<span class="tag tag-accent">' + formatEditableText(log) + '</span>' : '';
+  if (log.note) {
+    status += '<button type="button" class="btn btn-sm" data-action="view-log-note" data-id="' + id + '"><i class="fa-regular fa-comment-dots" aria-hidden="true"></i> 備註</button>';
+  }
   if (admin && log.skipPoints) status += '<span class="tag">不計點</span>';
   if (admin && editable) {
     status += log.skipPoints
@@ -361,7 +380,6 @@ function renderLogItem(log, taskMap, userMap) {
   return '<li class="list-item"><div class="item-main">'
     + '<span class="item-title">' + escapeHtml(task.name) + '</span>'
     + '<div class="item-meta"><span>' + escapeHtml(member.displayName) + '</span><span>完成日 ' + escapeHtml(log.completedDate) + '</span></div>'
-    + (log.note ? '<div class="item-meta">' + escapeHtml(log.note) + '</div>' : '')
     + (admin && log.skipPointsNote ? '<div class="item-meta">內部備註：' + escapeHtml(log.skipPointsNote) + '</div>' : '')
     + (status ? '<div class="item-meta">' + status + '</div>' : '')
     + '</div>' + (side ? '<div class="item-actions">' + side + '</div>' : '') + '</li>';
@@ -375,17 +393,37 @@ function renderTodoTab() {
   byId('rewardNoticeBanner').classList.toggle('hidden', rewardCount === 0);
   byId('rewardBannerMsg').textContent = '你有 ' + rewardCount + ' 筆累積次數獎勵可領取';
 
+  const todayYmd = data.stats.today;
+  const doneTodayIds = new Set();
+  data.recentLogs.forEach(function (l) {
+    if ((l.status === 'PENDING' || l.status === 'SETTLED') && l.completedDate === todayYmd) {
+      doneTodayIds.add(l.taskId);
+    }
+  });
+
   const groups = { OVERDUE: [], DUE_TODAY: [], UPCOMING: [] };
+  const unscheduled = [];
   data.tasks.forEach(function (t) {
-    if (!t.isActive || !groups[t.dueStatus]) return;
+    if (!t.isActive) return;
     if (AppState.todoCategory !== 'all' && t.category !== AppState.todoCategory) return;
-    groups[t.dueStatus].push(t);
+    if (groups[t.dueStatus]) {
+      groups[t.dueStatus].push(t);
+    } else if (t.dueStatus === 'UNSCHEDULED' && !doneTodayIds.has(t.taskId)) {
+      unscheduled.push(t);
+    }
   });
   const byDue = function (a, b) { return a.dueDiffDays - b.dueDiffDays || a.shortId - b.shortId; };
   Object.keys(groups).forEach(function (k) { groups[k].sort(byDue); });
+  // 不定期項目依上次完成日期由遠到近排序（尚無紀錄排最前）
+  unscheduled.sort(function (a, b) {
+    if (!a.lastDoneDate && !b.lastDoneDate) return a.shortId - b.shortId;
+    if (!a.lastDoneDate) return -1;
+    if (!b.lastDoneDate) return 1;
+    return a.lastDoneDate.localeCompare(b.lastDoneDate) || a.shortId - b.shortId;
+  });
 
   // 移除已不在待辦清單中的選取
-  const visibleIds = new Set([].concat(groups.OVERDUE, groups.DUE_TODAY, groups.UPCOMING).map(function (t) { return t.taskId; }));
+  const visibleIds = new Set([].concat(groups.OVERDUE, groups.DUE_TODAY, groups.UPCOMING, unscheduled).map(function (t) { return t.taskId; }));
   AppState.selectedTaskIds.forEach(function (id) {
     if (!visibleIds.has(id)) AppState.selectedTaskIds.delete(id);
   });
@@ -408,6 +446,12 @@ function renderTodoTab() {
     html += renderCollapsibleCard({
       key: 'upcoming', title: '3 天內即將到期', icon: 'fa-regular fa-calendar', tagClass: 'tag-caution',
       count: groups.UPCOMING.length, body: renderTodoList('upcoming', groups.UPCOMING)
+    });
+  }
+  if (unscheduled.length > 0) {
+    html += renderCollapsibleCard({
+      key: 'unscheduled', title: '不定期項目', icon: 'fa-regular fa-compass',
+      count: unscheduled.length, body: renderTodoList('unscheduled', unscheduled)
     });
   }
   html += '<div id="editableSection"></div>';
@@ -433,6 +477,7 @@ function renderTodoItem(t) {
   let due = '<span class="tag tag-accent">今日到期</span>';
   if (t.dueStatus === 'OVERDUE') due = '<span class="tag tag-danger">逾期 ' + Math.abs(t.dueDiffDays) + ' 天</span>';
   if (t.dueStatus === 'UPCOMING') due = '<span class="tag tag-caution">剩 ' + t.dueDiffDays + ' 天</span>';
+  if (t.dueStatus === 'UNSCHEDULED') due = '<span class="tag">' + (t.lastDoneDate ? '上次 ' + escapeHtml(t.lastDoneDate) : '尚無紀錄') + '</span>';
   const id = escapeHtml(t.taskId);
 
   return '<li class="list-item list-item--select' + (isSelected ? ' is-selected' : '') + '" data-task-id="' + id + '">'
@@ -520,7 +565,15 @@ function renderPointsTab() {
 function renderRewards() {
   const data = AppState.initData;
   const rewards = data.unclaimedRewards;
-  byId('claimAllRewardsBtn').classList.toggle('hidden', rewards.length <= 1);
+  byId('claimAllRewardsWrap').classList.toggle('hidden', rewards.length <= 1);
+  const countTag = byId('rewardsCountTag');
+  if (countTag) {
+    countTag.textContent = String(rewards.length);
+    countTag.classList.toggle('tag-accent', rewards.length > 0);
+  }
+  const dot = byId('rewardsDot');
+  if (dot) dot.classList.toggle('hidden', rewards.length === 0);
+  setSectionOpen('rewards', AppState.openSections.rewards);
 
   let html = '';
   if (rewards.length > 0) {
@@ -639,18 +692,21 @@ function renderLibraryTab() {
     return ('#' + t.shortId + ' ' + t.name + ' ' + t.description).toLowerCase().indexOf(AppState.librarySearch) !== -1;
   }).sort(function (a, b) { return a.shortId - b.shortId; });
 
-  byId('librarySections').innerHTML = [
-    { key: 'cleaning', title: '打掃類', icon: 'fa-solid fa-broom', cardClass: 'card--cat-a', tagClass: 'tag-cat-a' },
-    { key: 'maintenance', title: '物品更換類', icon: 'fa-solid fa-arrows-rotate', cardClass: 'card--cat-b', tagClass: 'tag-cat-b' }
-  ].filter(function (c) {
+  byId('librarySections').innerHTML = CATEGORIES.filter(function (c) {
     return AppState.libraryCategory === 'all' || AppState.libraryCategory === c.key;
   }).map(function (c) {
     const list = tasks.filter(function (t) { return t.category === c.key; });
-    c.count = list.length;
-    c.body = list.length > 0
-      ? '<ul class="item-list">' + list.map(renderLibraryItem).join('') + '</ul>'
-      : renderEmpty('fa-regular fa-folder-open', AppState.librarySearch ? '找不到符合的項目' : '尚無項目，可由下方新增');
-    return renderCollapsibleCard(c);
+    return renderCollapsibleCard({
+      key: c.key,
+      title: c.label,
+      icon: c.icon,
+      cardClass: c.cardClass,
+      tagClass: c.tagClass,
+      count: list.length,
+      body: list.length > 0
+        ? '<ul class="item-list">' + list.map(renderLibraryItem).join('') + '</ul>'
+        : renderEmpty('fa-regular fa-folder-open', AppState.librarySearch ? '找不到符合的項目' : '尚無項目，可由下方新增')
+    });
   }).join('');
 }
 
@@ -794,10 +850,12 @@ function openTaskDetailModal(taskId) {
       const member = userMap[l.userId] || { displayName: '成員' };
       const editable = isLogEditable(l);
       let tags = editable ? '<span class="tag tag-accent">' + formatEditableText(l) + '</span>' : '';
+      if (l.note) {
+        tags += '<button type="button" class="btn btn-sm" data-action="view-log-note" data-id="' + escapeHtml(l.logId) + '"><i class="fa-regular fa-comment-dots" aria-hidden="true"></i> 備註</button>';
+      }
       if (admin && l.skipPoints) tags += '<span class="tag">不計點</span>';
       return '<li class="list-item"><div class="item-main">'
         + '<div class="item-meta"><strong>' + escapeHtml(l.completedDate) + '</strong><span>' + escapeHtml(member.displayName) + '</span>' + tags + '</div>'
-        + (l.note ? '<div class="item-meta">' + escapeHtml(l.note) + '</div>' : '')
         + '</div>'
         + (editable ? '' : '<i class="fa-regular fa-circle-check done-check" role="img" aria-label="已完成"></i>')
         + '</li>';
@@ -806,6 +864,21 @@ function openTaskDetailModal(taskId) {
 
   openModal('#' + task.shortId + ' ' + task.name, metaHtml + descHtml
     + '<div><h4 class="subsection-title" style="margin-top:4px;">最近打卡紀錄</h4>' + logsHtml + '</div>'
+    + '<div class="modal-actions"><button type="button" class="btn btn-primary" data-modal-close>關閉</button></div>');
+  byId('modalBody').querySelectorAll('[data-action="view-log-note"]').forEach(function (btn) {
+    btn.addEventListener('click', function () { openLogNoteModal(btn.dataset.id); });
+  });
+}
+
+function openLogNoteModal(logId) {
+  const log = findLog(logId);
+  if (!log) return;
+  const task = getTaskMap()[log.taskId];
+  const member = getUserMap()[log.userId] || { displayName: '成員' };
+  openModal('打卡備註', '<div class="item-meta"><strong>' + escapeHtml(task ? task.name : '家事項目') + '</strong>'
+    + '<span>' + escapeHtml(member.displayName) + '</span>'
+    + '<span>完成日 ' + escapeHtml(log.completedDate) + '</span></div>'
+    + '<div class="inset-box"><p>' + escapeHtml(log.note || '無備註內容') + '</p></div>'
     + '<div class="modal-actions"><button type="button" class="btn btn-primary" data-modal-close>關閉</button></div>');
 }
 
@@ -894,16 +967,16 @@ function openTaskModal(taskId) {
   const task = isEdit ? getTaskMap()[taskId] : { category: 'cleaning', name: '', description: '', intervalDays: 7, initialLastDoneDate: '' };
   if (!task) return;
   const isAdmin = isAdminUser();
-  const optionHtml = function (value, label) {
-    return '<option value="' + value + '"' + (task.category === value ? ' selected' : '') + '>' + label + '</option>';
-  };
+  const categoryOptions = CATEGORIES.map(function (c) {
+    return '<option value="' + c.key + '"' + (task.category === c.key ? ' selected' : '') + '>' + c.label + '</option>';
+  }).join('');
 
   openFormModal({
     title: isEdit ? '編輯項目' : '新增項目',
     action: isEdit ? 'updateTask' : 'createTask',
     submitLabel: isEdit ? '儲存' : '新增項目',
     successMessage: isEdit ? '項目已更新' : '項目已新增',
-    fields: fieldHtml('taskCategory', '分類', '<select id="taskCategory" class="form-input">' + optionHtml('cleaning', '打掃類') + optionHtml('maintenance', '物品更換類') + '</select>')
+    fields: fieldHtml('taskCategory', '分類', '<select id="taskCategory" class="form-input">' + categoryOptions + '</select>')
       + fieldHtml('taskName', '名稱', '<input id="taskName" type="text" class="form-input" autocomplete="off" value="' + escapeHtml(task.name) + '" required />')
       + fieldHtml('taskDesc', '內容說明（選填）', '<textarea id="taskDesc" class="form-input" placeholder="執行標準或耗材型號">' + escapeHtml(task.description) + '</textarea>')
       + fieldHtml('taskInterval', '重複天數（0 表示不定期）', numberInputHtml('taskInterval', task.intervalDays))

@@ -23,13 +23,22 @@
   --accent-nav-pill: #E3EAE0;
   --accent-ring: rgba(102, 116, 95, .18);
   --nav-idle: #77736B;
-  /* 分類色：底色、淡底、深字（A：打掃類，B：物品更換類） */
+  /* 分類色：底色、淡底、深字（A：打掃，B：物品更換，C：清洗，D：米米，E：其他） */
   --category-a: #7A90A4;
   --category-a-soft: #E9EFF4;
   --category-a-ink: #4E677D;
   --category-b: #C49678;
   --category-b-soft: #F4EAE3;
   --category-b-ink: #87573A;
+  --category-c: #6E958E;
+  --category-c-soft: #E8F1EF;
+  --category-c-ink: #3F6962;
+  --category-d: #B89660;
+  --category-d-soft: #F5EFE4;
+  --category-d-ink: #7D5F2E;
+  --category-e: #8E8980;
+  --category-e-soft: #EFECE6;
+  --category-e-ink: #5E5A53;
   /* 狀態（ink 為小字用深色，確保對比度達 4.5:1） */
   --danger: #C27066;
   --danger-soft: #FBF1EF;

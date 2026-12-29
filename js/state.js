@@ -27,10 +27,15 @@ const AppState = {
     overdue: true,
     today: true,
     upcoming: false,
+    unscheduled: true,
     editable: false,
     family: false,
+    rewards: true,
     cleaning: true,
-    maintenance: true
+    washing: true,
+    maintenance: true,
+    mimi: true,
+    other: true
   },
   // 長清單是否已顯示全部
   expandedLists: {}

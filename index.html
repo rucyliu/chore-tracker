@@ -12,8 +12,8 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer" />
-  <link rel="stylesheet" href="css/tokens.css?v=20261229" />
-  <link rel="stylesheet" href="css/style.css?v=20261229b" />
+  <link rel="stylesheet" href="css/tokens.css?v=20261229c" />
+  <link rel="stylesheet" href="css/style.css?v=20261229c" />
   <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
 </head>
 <body>
@@ -67,7 +67,10 @@
           <div class="chip-row" id="todoCategoryFilter" role="group" aria-label="分類篩選">
             <button type="button" class="chip" data-value="all" aria-pressed="true">全部</button>
             <button type="button" class="chip" data-value="cleaning" aria-pressed="false">打掃類</button>
+            <button type="button" class="chip" data-value="washing" aria-pressed="false">清洗類</button>
             <button type="button" class="chip" data-value="maintenance" aria-pressed="false">物品更換類</button>
+            <button type="button" class="chip" data-value="mimi" aria-pressed="false"><i class="fa-solid fa-dog" aria-hidden="true"></i> 米米類</button>
+            <button type="button" class="chip" data-value="other" aria-pressed="false">其他</button>
           </div>
           <button id="toggleAllSectionsBtn" type="button" class="text-btn">全部展開</button>
         </div>
@@ -88,7 +91,7 @@
               <div class="stat-value"><span id="myMonthEarnedValue">0</span> <span class="stat-unit">點</span></div>
             </div>
           </div>
-          <button type="button" class="btn btn-block" disabled><i class="fa-solid fa-coins" aria-hidden="true"></i> 迷米幣兌換（敬請期待）</button>
+          <button type="button" class="btn btn-block hidden" disabled><i class="fa-solid fa-coins" aria-hidden="true"></i> 迷米幣兌換（敬請期待）</button>
           <div class="family-block">
             <h2 class="card-heading">
               <button type="button" class="card-head" data-collapse="family" aria-expanded="false" aria-controls="collapse-family">
@@ -101,11 +104,18 @@
         </div>
 
         <div class="card">
-          <div class="card-head">
-            <h2 class="card-title"><i class="fa-solid fa-gift" aria-hidden="true"></i> 累積次數獎勵</h2>
-            <button id="claimAllRewardsBtn" type="button" class="btn btn-sm btn-primary hidden">全部領取</button>
-          </div>
-          <div id="rewardsContainer"></div>
+          <h2 class="card-heading">
+            <button type="button" class="card-head" data-collapse="rewards" aria-expanded="true" aria-controls="collapse-rewards">
+              <span class="card-title"><i class="fa-solid fa-gift" aria-hidden="true"></i> 累積次數獎勵 <span id="rewardsDot" class="dot hidden" role="img" aria-label="有可領取的獎勵"></span></span>
+              <span class="head-side"><span id="rewardsCountTag" class="tag">0</span><i class="fa-solid fa-chevron-down chevron" aria-hidden="true"></i></span>
+            </button>
+          </h2>
+          <div id="collapse-rewards" class="collapse is-open"><div>
+            <div id="claimAllRewardsWrap" class="rewards-toolbar hidden">
+              <button id="claimAllRewardsBtn" type="button" class="btn btn-sm btn-primary">全部領取</button>
+            </div>
+            <div id="rewardsContainer"></div>
+          </div></div>
         </div>
 
         <div class="card">
@@ -140,7 +150,10 @@
         <div class="chip-row" id="libraryCategoryFilter" role="group" aria-label="分類篩選">
           <button type="button" class="chip" data-value="all" aria-pressed="true">全部</button>
           <button type="button" class="chip" data-value="cleaning" aria-pressed="false">打掃類</button>
+          <button type="button" class="chip" data-value="washing" aria-pressed="false">清洗類</button>
           <button type="button" class="chip" data-value="maintenance" aria-pressed="false">物品更換類</button>
+          <button type="button" class="chip" data-value="mimi" aria-pressed="false"><i class="fa-solid fa-dog" aria-hidden="true"></i> 米米類</button>
+          <button type="button" class="chip" data-value="other" aria-pressed="false">其他</button>
         </div>
         <label class="toggle-label"><input id="showInactiveToggle" type="checkbox" /> 顯示已停用項目</label>
 
@@ -178,7 +191,7 @@
 
   <script src="js/config.js?v=20261228"></script>
   <script src="js/api.js?v=20261229"></script>
-  <script src="js/state.js?v=20261229"></script>
-  <script src="js/app.js?v=20261229b"></script>
+  <script src="js/state.js?v=20261229c"></script>
+  <script src="js/app.js?v=20261229c"></script>
 </body>
 </html>
